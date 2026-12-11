@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "bin": {
-    "cli": "./dist/index.js"
+    "signatures": "./dist/index.js"
   },
   "type": "module",
   "scripts": {
@@ -15,7 +15,7 @@
     "test": "vp test"
   },
   "dependencies": {
-    "@org/add": "workspace:*",
+    "@org/core": "workspace:*",
     "hacksh": "catalog:",
     "zod": "catalog:"
   },

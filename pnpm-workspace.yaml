@@ -8,11 +8,15 @@ catalog:
   "@types/node": ^24
   hacksh: ^0.33.0
   knip: ^6.32.0
+  oxc-parser: ^0.162.0
+  rolldown: ^1.4.0
+  rolldown-plugin-dts: ^0.30.5
   tsx: ^4.22.3
   typescript: ^7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@0.2.8
   vite-plus: 0.2.8
   vitest: 4.1.10
+  yaml: ^2.9.1
   zod: ^4.6.7
 
 overrides:

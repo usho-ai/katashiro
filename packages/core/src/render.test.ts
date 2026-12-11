@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { renderSignatures, sanitizePackageFilename } from "./render.ts";
+import type { ExtractionResult } from "./types.ts";
+
+const fixtureResult: ExtractionResult = {
+  cwd: "/repo",
+  scope: "public",
+  warnings: ["minor warning"],
+  packages: [
+    {
+      packageName: "@org/core",
+      packageDir: "/repo/packages/core",
+      relativeDir: "packages/core",
+      warnings: [],
+      files: [
+        {
+          relativePath: "packages/core/src/index.d.ts",
+          content: "export declare function add(a: number, b: number): number;",
+        },
+      ],
+    },
+    {
+      packageName: "plain-utils",
+      packageDir: "/repo/packages/utils",
+      relativeDir: "packages/utils",
+      warnings: ["minor warning"],
+      files: [
+        {
+          relativePath: "packages/utils/src/index.d.ts",
+          content: "export declare const VERSION: string;",
+        },
+      ],
+    },
+  ],
+};
+
+describe("sanitizePackageFilename", () => {
+  it("sanitizes scoped and unscoped package names", () => {
+    expect(sanitizePackageFilename("@org/core", "text")).toBe("org__core.d.ts");
+    expect(sanitizePackageFilename("@org/core", "md")).toBe("org__core.md");
+    expect(sanitizePackageFilename("@org/core", "json")).toBe("org__core.json");
+    expect(sanitizePackageFilename("plain-utils", "text")).toBe("plain-utils.d.ts");
+  });
+});
+
+describe("renderSignatures", () => {
+  it("renders single text output with file headers", () => {
+    const out = renderSignatures(fixtureResult, { format: "text", layout: "single" });
+    expect(out.kind).toBe("single");
+    if (out.kind === "single") {
+      expect(out.content).toContain("// === packages/core/src/index.d.ts ===");
+      expect(out.content).toContain("export declare function add(a: number, b: number): number;");
+      expect(out.content).toContain("// === packages/utils/src/index.d.ts ===");
+    }
+  });
+
+  it("renders single markdown output with package and file headings", () => {
+    const out = renderSignatures(fixtureResult, { format: "md", layout: "single" });
+    expect(out.kind).toBe("single");
+    if (out.kind === "single") {
+      expect(out.content).toContain("# @org/core");
+      expect(out.content).toContain("## `packages/core/src/index.d.ts`");
+      expect(out.content).toContain("```ts\nexport declare function add");
+      expect(out.content).toContain("# plain-utils");
+    }
+  });
+
+  it("renders single JSON output with packages and warnings", () => {
+    const out = renderSignatures(fixtureResult, { format: "json", layout: "single" });
+    expect(out.kind).toBe("single");
+    if (out.kind === "single") {
+      const parsed: unknown = JSON.parse(out.content);
+      expect(parsed).toMatchObject({
+        scope: "public",
+        warnings: ["minor warning"],
+      });
+    }
+  });
+
+  it("renders split output per package", () => {
+    const out = renderSignatures(fixtureResult, { format: "md", layout: "split" });
+    expect(out.kind).toBe("split");
+    if (out.kind === "split") {
+      expect(out.files).toHaveLength(2);
+      expect(out.files[0]?.filename).toBe("org__core.md");
+      expect(out.files[0]?.packageName).toBe("@org/core");
+      expect(out.files[0]?.content).toContain("# @org/core");
+      expect(out.files[1]?.filename).toBe("plain-utils.md");
+      expect(out.files[1]?.content).toContain("# plain-utils");
+    }
+  });
+});

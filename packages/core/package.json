@@ -1,5 +1,5 @@
 {
-  "name": "@org/add",
+  "name": "@org/core",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
@@ -12,6 +12,13 @@
     "build": "vp pack",
     "check": "vp check",
     "test": "vp test"
+  },
+  "dependencies": {
+    "oxc-parser": "catalog:",
+    "rolldown": "catalog:",
+    "rolldown-plugin-dts": "catalog:",
+    "yaml": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
