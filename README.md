@@ -4,6 +4,7 @@ Extract TypeScript declaration signatures (`.d.ts`) or syntax-level skeletons fr
 
 ## Packages
 
+- `packages/root-workspace` (`@org/root-workspace`): multi-PM workspace root discovery (`findWorkspaceRoot`, `resolveWorkspacePackageDirs`)
 - `packages/core` (`@org/core`): `discoverPackages`, `collectUsage`, `extractSignatures`, `transformDeclaration`, `transformSkeleton`, `renderSignatures`
 - `apps/cli` (`@org/cli`): `signatures` CLI
 

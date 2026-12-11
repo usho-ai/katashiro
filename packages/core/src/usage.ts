@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { findWorkspaceRoot } from "@org/root-workspace";
 import { parseSync } from "oxc-parser";
 
 import { discoverPackages } from "./discover.ts";
@@ -145,6 +146,7 @@ function resolveWorkspaceSpecifier(
 
 export async function collectUsage(options: CollectUsageOptions): Promise<UsageCollectionResult> {
   const cwd = path.resolve(options.cwd);
+  const workspaceRoot = (await findWorkspaceRoot({ cwd }))?.rootDir ?? cwd;
   const allPackages = await discoverPackages({ cwd });
 
   const targetPackages =
@@ -225,7 +227,7 @@ export async function collectUsage(options: CollectUsageOptions): Promise<UsageC
   for (const consumer of consumerPackages) {
     const files = await collectConsumerSourceFiles(consumer.dir);
     for (const filePath of files) {
-      const relFilePath = toPosixPath(path.relative(cwd, filePath));
+      const relFilePath = toPosixPath(path.relative(workspaceRoot, filePath));
       const content = await readFile(filePath, "utf8");
       const parsed = parseSync(filePath, content);
 

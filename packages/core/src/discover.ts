@@ -1,14 +1,10 @@
-import { access, glob, readFile, realpath, stat } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { parse as parseYaml } from "yaml";
+import { findWorkspaceRoot, resolveWorkspacePackageDirs } from "@org/root-workspace";
 import { z } from "zod";
 
 import type { DiscoveredEntryPoint, DiscoveredPackage, DiscoverOptions } from "./types.ts";
-
-const pnpmWorkspaceSchema = z.object({
-  packages: z.array(z.string()).optional(),
-});
 
 const packageJsonSchema = z.object({
   name: z.string().optional(),
@@ -16,14 +12,6 @@ const packageJsonSchema = z.object({
   types: z.string().optional(),
   typings: z.string().optional(),
   exports: z.unknown().optional(),
-  workspaces: z
-    .union([
-      z.array(z.string()),
-      z.object({
-        packages: z.array(z.string()).optional(),
-      }),
-    ])
-    .optional(),
 });
 
 type ParsedPackageJson = z.infer<typeof packageJsonSchema>;
@@ -41,10 +29,6 @@ function toPosixPath(filePath: string): string {
   return filePath.split(path.sep).join("/");
 }
 
-function hasNodeModulesSegment(filePath: string): boolean {
-  return filePath.split(path.sep).includes("node_modules");
-}
-
 function isDeclarationPath(filePath: string): boolean {
   return filePath.endsWith(".d.ts") || filePath.endsWith(".d.mts") || filePath.endsWith(".d.cts");
 }
@@ -53,15 +37,6 @@ async function pathExists(filePath: string): Promise<boolean> {
   try {
     await access(filePath);
     return true;
-  } catch {
-    return false;
-  }
-}
-
-async function isDirectory(dirPath: string): Promise<boolean> {
-  try {
-    const info = await stat(dirPath);
-    return info.isDirectory();
   } catch {
     return false;
   }
@@ -96,97 +71,8 @@ async function readPackageJson(dir: string): Promise<ParsedPackageJson | null> {
   return result.data;
 }
 
-async function readWorkspacePatterns(cwd: string): Promise<readonly string[] | null> {
-  const pnpmWorkspacePath = path.join(cwd, "pnpm-workspace.yaml");
-  if (await isFile(pnpmWorkspacePath)) {
-    const raw = await readFile(pnpmWorkspacePath, "utf8");
-    const parsed: unknown = parseYaml(raw);
-    const result = pnpmWorkspaceSchema.safeParse(parsed);
-    if (result.success && result.data.packages && result.data.packages.length > 0) {
-      return result.data.packages;
-    }
-  }
-
-  const rootPkg = await readPackageJson(cwd);
-  if (rootPkg?.workspaces) {
-    if (Array.isArray(rootPkg.workspaces)) {
-      return rootPkg.workspaces.length > 0 ? rootPkg.workspaces : null;
-    }
-    if (rootPkg.workspaces.packages && rootPkg.workspaces.packages.length > 0) {
-      return rootPkg.workspaces.packages;
-    }
-  }
-
-  return null;
-}
-
-async function expandWorkspacePatterns(
-  cwd: string,
-  patterns: readonly string[],
-): Promise<readonly string[]> {
-  const positive: string[] = [];
-  const negative: string[] = [];
-
-  for (const rawPattern of patterns) {
-    const pattern = rawPattern.trim();
-    if (!pattern) {
-      continue;
-    }
-    if (pattern.startsWith("!")) {
-      negative.push(pattern.slice(1));
-    } else {
-      positive.push(pattern);
-    }
-  }
-
-  const excludedRealDirs = new Set<string>();
-  for (const pattern of negative) {
-    for await (const match of glob(pattern, { cwd })) {
-      const absDir = path.resolve(cwd, match);
-      excludedRealDirs.add(absDir);
-      try {
-        excludedRealDirs.add(await realpath(absDir));
-      } catch {
-        // Ignore non-existent paths during exclusion resolution.
-      }
-    }
-  }
-
-  const matchedDirs = new Map<string, string>();
-  for (const pattern of positive) {
-    for await (const match of glob(pattern, { cwd })) {
-      const absDir = path.resolve(cwd, match);
-      if (hasNodeModulesSegment(absDir)) {
-        continue;
-      }
-      if (!(await isDirectory(absDir))) {
-        continue;
-      }
-      let realDir = absDir;
-      try {
-        realDir = await realpath(absDir);
-      } catch {
-        // Keep unresolved path if realpath fails.
-      }
-      if (excludedRealDirs.has(absDir) || excludedRealDirs.has(realDir)) {
-        continue;
-      }
-      if (matchedDirs.has(realDir)) {
-        continue;
-      }
-      const hasPkg = await isFile(path.join(absDir, "package.json"));
-      const hasTsconfig = await isFile(path.join(absDir, "tsconfig.json"));
-      if (hasPkg || hasTsconfig) {
-        matchedDirs.set(realDir, absDir);
-      }
-    }
-  }
-
-  return [...matchedDirs.values()].sort(compareCodeUnits);
-}
-
 function isTypeScriptSourcePath(filePath: string): boolean {
-  if (filePath.endsWith(".d.ts") || filePath.endsWith(".d.mts") || filePath.endsWith(".d.cts")) {
+  if (isDeclarationPath(filePath)) {
     return false;
   }
   return TS_SOURCE_EXTENSIONS.some((ext) => filePath.endsWith(ext));
@@ -316,7 +202,7 @@ function extractExportTargets(
 }
 
 async function resolveEntryPoints(
-  cwd: string,
+  baseDir: string,
   pkgDir: string,
   pkgJson: ParsedPackageJson | null,
 ): Promise<readonly DiscoveredEntryPoint[]> {
@@ -331,7 +217,7 @@ async function resolveEntryPoints(
     entries.push({
       exportPath,
       sourcePath,
-      relativeSourcePath: toPosixPath(path.relative(cwd, sourcePath)),
+      relativeSourcePath: toPosixPath(path.relative(baseDir, sourcePath)),
     });
   };
 
@@ -372,14 +258,14 @@ async function resolveEntryPoints(
   return entries;
 }
 
-async function inspectPackage(cwd: string, pkgDir: string): Promise<DiscoveredPackage> {
+async function inspectPackage(baseDir: string, pkgDir: string): Promise<DiscoveredPackage> {
   const pkgJson = await readPackageJson(pkgDir);
-  const rawRelative = toPosixPath(path.relative(cwd, pkgDir));
+  const rawRelative = toPosixPath(path.relative(baseDir, pkgDir));
   const relativeDir = rawRelative === "" ? "." : rawRelative;
   const name = pkgJson?.name ?? (relativeDir === "." ? path.basename(pkgDir) : relativeDir);
   const tsconfigCandidate = path.join(pkgDir, "tsconfig.json");
   const tsconfigPath = (await pathExists(tsconfigCandidate)) ? tsconfigCandidate : null;
-  const entryPoints = await resolveEntryPoints(cwd, pkgDir, pkgJson);
+  const entryPoints = await resolveEntryPoints(baseDir, pkgDir, pkgJson);
 
   return {
     name,
@@ -398,7 +284,12 @@ function normalizeTargetPath(target: string): string {
   return posix.replace(/^\.\//, "");
 }
 
-function matchesTarget(cwd: string, pkg: DiscoveredPackage, target: string): boolean {
+function matchesTarget(
+  cwd: string,
+  baseDir: string,
+  pkg: DiscoveredPackage,
+  target: string,
+): boolean {
   if (pkg.name === target) {
     return true;
   }
@@ -406,17 +297,20 @@ function matchesTarget(cwd: string, pkg: DiscoveredPackage, target: string): boo
   if (pkg.relativeDir === normalizedTarget) {
     return true;
   }
-  const resolvedTarget = path.resolve(cwd, target);
-  return resolvedTarget === pkg.dir;
+  if (path.resolve(cwd, target) === pkg.dir) {
+    return true;
+  }
+  return path.resolve(baseDir, target) === pkg.dir;
 }
 
 export async function discoverPackages(options: DiscoverOptions): Promise<DiscoveredPackage[]> {
   const cwd = path.resolve(options.cwd);
-  const patterns = await readWorkspacePatterns(cwd);
+  const workspace = await findWorkspaceRoot({ cwd });
+  const baseDir = workspace !== undefined ? workspace.rootDir : cwd;
+  const packageDirs =
+    workspace !== undefined ? await resolveWorkspacePackageDirs(workspace) : [cwd];
 
-  const packageDirs = patterns !== null ? await expandWorkspacePatterns(cwd, patterns) : [cwd];
-
-  const discovered = await Promise.all(packageDirs.map((dir) => inspectPackage(cwd, dir)));
+  const discovered = await Promise.all(packageDirs.map((dir) => inspectPackage(baseDir, dir)));
   discovered.sort((a, b) => compareCodeUnits(a.relativeDir, b.relativeDir));
 
   const targets = options.targets?.filter((t) => t.trim().length > 0) ?? [];
@@ -429,7 +323,7 @@ export async function discoverPackages(options: DiscoverOptions): Promise<Discov
   const missing: string[] = [];
 
   for (const target of targets) {
-    const match = discovered.find((pkg) => matchesTarget(cwd, pkg, target));
+    const match = discovered.find((pkg) => matchesTarget(cwd, baseDir, pkg, target));
     if (!match) {
       missing.push(target);
       continue;

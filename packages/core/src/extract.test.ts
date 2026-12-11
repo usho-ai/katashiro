@@ -483,6 +483,18 @@ describe("extractSignatures", () => {
     const unusedPkg = result.packages.find((p) => p.packageName === "@used/unused");
     expect(unusedPkg?.files).toEqual([]);
     expect(unusedPkg?.usage).toEqual({ usedBy: [], subpaths: {} });
+
+    // Also works when invoked from inside a nested workspace member directory
+    const nestedResult = await extractSignatures({
+      cwd: path.join(appDir, "src"),
+      scope: "used",
+      comments: "jsdoc",
+      stripInternal: false,
+      clean: true,
+    });
+    const nestedCore = nestedResult.packages.find((p) => p.packageName === "@used/core");
+    expect(nestedCore?.files[0]?.relativePath).toBe("packages/core/src/index.d.ts");
+    expect(nestedCore?.files[0]?.content).toContain("usedFn");
   });
 
   it("extracts syntax-level skeletons including nested methods and tsx files", async () => {

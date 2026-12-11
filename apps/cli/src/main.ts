@@ -126,7 +126,7 @@ export const main = defineCommand({
     }
 
     const targets = splitCommaValues([...args.pkg, ...args.positionals]);
-    const cwd = args.cwd ?? process.cwd();
+    const cwd = args.cwd ?? (process.env.INIT_CWD || process.cwd());
 
     let result;
     try {

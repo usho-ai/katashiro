@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { findWorkspaceRoot } from "@org/root-workspace";
 import { parseSync } from "oxc-parser";
 import { rolldown } from "rolldown";
 import { dts } from "rolldown-plugin-dts";
@@ -754,7 +755,8 @@ async function extractPackage(
 }
 
 export async function extractSignatures(options: ExtractOptions): Promise<ExtractionResult> {
-  const cwd = path.resolve(options.cwd);
+  const requestedCwd = path.resolve(options.cwd);
+  const workspaceRoot = (await findWorkspaceRoot({ cwd: requestedCwd }))?.rootDir ?? requestedCwd;
   const emit = options.emit ?? "dts";
 
   if (emit === "skeleton") {
@@ -768,7 +770,7 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
     }
 
     const discovered = await discoverPackages({
-      cwd,
+      cwd: requestedCwd,
       targets: options.packages,
     });
     const warnings: string[] = [];
@@ -778,11 +780,11 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
 
     const packages: PackageExtractionResult[] = [];
     for (const pkg of discovered) {
-      packages.push(await extractPackageSkeleton(pkg, cwd, options));
+      packages.push(await extractPackageSkeleton(pkg, workspaceRoot, options));
     }
 
     return {
-      cwd,
+      cwd: workspaceRoot,
       scope: options.scope,
       emit,
       packages,
@@ -790,9 +792,9 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
     };
   }
 
-  const allWorkspacePackages = await discoverPackages({ cwd });
+  const allWorkspacePackages = await discoverPackages({ cwd: requestedCwd });
   const discovered = await discoverPackages({
-    cwd,
+    cwd: requestedCwd,
     targets: options.packages,
   });
 
@@ -806,7 +808,7 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
       );
     }
     const usageResult = await collectUsage({
-      cwd,
+      cwd: requestedCwd,
       packages: options.packages,
       consumers: options.usedBy,
     });
@@ -814,17 +816,23 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
     allWarnings.push(...usageResult.warnings);
   }
 
-  const compiler = await resolveCompiler(cwd, options.compiler);
+  const compiler = await resolveCompiler(workspaceRoot, options.compiler);
   const packages: PackageExtractionResult[] = [];
 
   for (const pkg of discovered) {
-    const pkgResult = await extractPackage(pkg, cwd, compiler, options, usageByPackage?.[pkg.name]);
+    const pkgResult = await extractPackage(
+      pkg,
+      workspaceRoot,
+      compiler,
+      options,
+      usageByPackage?.[pkg.name],
+    );
     packages.push(pkgResult);
     allWarnings.push(...pkgResult.warnings);
   }
 
   return {
-    cwd,
+    cwd: workspaceRoot,
     scope: options.scope,
     emit,
     packages,
