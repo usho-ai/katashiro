@@ -1,60 +1,62 @@
 # signatures
 
-Extract TypeScript declaration signatures (`.d.ts`) or syntax-level skeletons from single packages or monorepos for LLM context, API review, and documentation — without mutating the target repository.
+TypeScript declarations and syntax skeletons from any package or monorepo, straight to stdout.
+
+`signatures` extracts `.d.ts` declarations or stripped source skeletons so you can give LLMs type information or review exported APIs without writing build output into the target repo. Test files (`*.test.*`, `*.spec.*`) are excluded automatically.
+
+## Quick start
+
+```bash
+# Whole workspace (.d.ts, JSDoc kept)
+vp run cli
+
+# Public exports only (bundled per entry point)
+vp run cli -- --public
+
+# Only APIs actually imported by other workspace packages
+vp run cli -- --scope used
+
+# Filter to what one consumer uses
+vp run cli -- --used-by @org/cli --format json
+
+# Syntax skeleton without running tsc (function bodies stripped, locals kept)
+vp run cli -- --emit skeleton --pkg @org/core
+
+# Target another repo
+vp run cli -- --cwd /path/to/repo --public
+
+# One Markdown file per package (pass an absolute path under `vp run cli`)
+vp run cli -- --public --split --format md -o "$PWD/out"
+```
+
+> Note: `vp run cli` runs from `apps/cli`, so relative paths passed to `-o` or positional targets resolve from `apps/cli`. Use absolute paths (e.g. `"$PWD/out"`) or run `node apps/cli/dist/index.js` directly from your repo root.
+
+## Options
+
+| Option                               | Default       | Description                                                                                                                                              |
+| ------------------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[TARGETS...]`, `--pkg <name\|path>` | all packages  | Filter by package name or path (repeatable or comma-separated; pass `.` for only the current package)                                                    |
+| `--cwd <dir>`                        | current dir   | Starting directory; walks up to find the workspace root                                                                                                  |
+| `--scope <all\|public\|used>`        | `all`         | `all` source files, `public` bundled entry points, or `used` exports imported by workspace consumers (`--public` = `--scope public`)                     |
+| `--used-by <name\|path>`             | all consumers | Restrict `--scope used` to specific consumers (repeatable or comma-separated; implies `--scope used`, conflicts with `--public` / `--scope all\|public`) |
+| `--emit <dts\|skeleton>`             | `dts`         | Compiler `.d.ts` output (`dts`) or `oxc-parser` syntax skeleton (`skeleton`, requires `--scope all`)                                                     |
+| `--comments <all\|jsdoc\|none>`      | `jsdoc`       | Comment preservation mode                                                                                                                                |
+| `--strip-internal`                   | `false`       | Drop `@internal` declarations                                                                                                                            |
+| `--[no-]clean`                       | `true`        | Strip triple-slash directives, empty `export {};`, and extra blank lines                                                                                 |
+| `--layout <single\|split>`           | `single`      | Single output or one file per package (`--split` = `--layout split`, requires `-o <dir>`)                                                                |
+| `--format <text\|md\|json>`          | `text`        | Output format                                                                                                                                            |
+| `-o, --out <path>`                   | stdout        | Output file (`single`) or directory (`split`)                                                                                                            |
+| `--compiler <path>`                  | auto          | Explicit `tsc` / `tsgo` binary (auto prefers nearest `tsgo`, then `tsc`; ignored in `skeleton` mode)                                                     |
 
 ## Packages
 
-- `packages/find-workspace-root` (`@org/find-workspace-root`): multi-PM workspace root discovery (`findWorkspaceRoot`, `resolveWorkspacePackageDirs`)
+- `packages/find-workspace-root` (`@org/find-workspace-root`): upward workspace root discovery for pnpm, yarn, npm, bun, deno, and lerna (`findWorkspaceRoot`, `resolveWorkspacePackageDirs`)
 - `packages/core` (`@org/core`): `discoverPackages`, `collectUsage`, `extractSignatures`, `transformDeclaration`, `transformSkeleton`, `renderSignatures`
-- `apps/cli` (`@org/cli`): `signatures` CLI
-
-## Usage
-
-```bash
-# Extract all declarations across the workspace (JSDoc kept, default text format)
-vp run cli
-
-# Extract only public entry-point APIs
-vp run cli -- --public --comments jsdoc
-
-# Extract only APIs actually imported by other workspace packages
-vp run cli -- --scope used
-
-# Restrict --scope used to specific consumer packages (implies --scope used)
-vp run cli -- --used-by @org/cli --format json
-
-# Fast syntax-level skeleton (strips block bodies via oxc-parser, no typechecker)
-vp run cli -- --emit skeleton --pkg @org/core
-
-# Target specific packages and emit Markdown
-vp run cli -- --pkg @org/core --format md
-
-# Split output into one file per package in a directory
-vp run cli -- --public --split --format md --out ./signatures-out
-
-# Strip @internal APIs and remove all comments
-vp run cli -- --strip-internal --comments none
-```
-
-### CLI Options
-
-- `[TARGETS...]`, `--pkg <name-or-path>`: filter by package name or directory (repeatable or comma-separated)
-- `--cwd <dir>`: starting directory (default: `process.cwd()`); when inside a workspace member, the workspace root is discovered upward automatically (pass `.` as a target to extract only the current package)
-- `--scope <all|public|used>` / `--public`: extract all files, bundled public entry points, or only APIs used by workspace consumers (default: `all`)
-- `--used-by <name-or-path>`: filter `--scope used` consumers (repeatable or comma-separated; implies `--scope used`)
-- `--emit <dts|skeleton>`: compiler `.d.ts` emission (`dts`, default) or fast syntax-level body stripping (`skeleton`, requires `--scope all`)
-- `--comments <all|jsdoc|none>`: comment preservation mode (default: `jsdoc`)
-- `--strip-internal`: omit `@internal` declarations
-- `--[no-]clean`: strip triple-slash directives, empty `export {};`, and extra blank lines (default: `true`)
-- `--layout <single|split>` / `--split`: single stream/file or one file per package (default: `single`)
-- `--format <text|md|json>`: output format (default: `text`)
-- `-o, --out <path>`: output file (`single`) or directory (`split`)
-- `--compiler <path>`: explicit `tsc` / `tsgo` binary path
+- `apps/cli` (`@org/cli`): the `signatures` CLI
 
 ## Development
 
 ```bash
 vp install
-vp check
 vp run ready
 ```
