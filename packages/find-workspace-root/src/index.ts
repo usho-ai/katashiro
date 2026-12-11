@@ -319,15 +319,8 @@ async function readWorkspaceAtDir(dir: string): Promise<WorkspaceRoot | undefine
   return undefined;
 }
 
-async function hasPackageManifest(
-  dir: string,
-  kind: WorkspaceKind,
-  includeTsconfigOnly: boolean,
-): Promise<boolean> {
+async function hasPackageManifest(dir: string, kind: WorkspaceKind): Promise<boolean> {
   if (await isFile(path.join(dir, "package.json"))) {
-    return true;
-  }
-  if (includeTsconfigOnly && (await isFile(path.join(dir, "tsconfig.json")))) {
     return true;
   }
   if (kind === "deno") {
@@ -338,11 +331,36 @@ async function hasPackageManifest(
   return false;
 }
 
+async function hasAncestorPackageInsideRoot(
+  realDir: string,
+  realRootDir: string,
+  kind: WorkspaceKind,
+  manifestDirs: ReadonlyMap<string, string>,
+  tsconfigOnlyDirs: ReadonlyMap<string, string>,
+): Promise<boolean> {
+  let current = path.dirname(realDir);
+  while (current !== realRootDir && isPathInside(current, realRootDir)) {
+    if (manifestDirs.has(current) || tsconfigOnlyDirs.has(current)) {
+      return true;
+    }
+    if (await hasPackageManifest(current, kind)) {
+      return true;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+  return false;
+}
+
 export async function resolveWorkspacePackageDirs(
   workspace: WorkspaceRoot,
   options?: ResolveWorkspacePackageDirsOptions,
 ): Promise<readonly string[]> {
   const includeTsconfigOnly = options?.includeTsconfigOnly ?? false;
+  const realRootDir = await safeRealpath(workspace.rootDir);
   const positive: string[] = [];
   const negative: string[] = [];
 
@@ -374,7 +392,9 @@ export async function resolveWorkspacePackageDirs(
     }
   }
 
-  const matchedDirs = new Map<string, string>();
+  const manifestDirs = new Map<string, string>();
+  const tsconfigOnlyDirs = new Map<string, string>();
+
   for (const pattern of positive) {
     for await (const match of glob(pattern, {
       cwd: workspace.rootDir,
@@ -394,16 +414,33 @@ export async function resolveWorkspacePackageDirs(
       ) {
         continue;
       }
-      if (matchedDirs.has(realDir)) {
+      if (manifestDirs.has(realDir) || tsconfigOnlyDirs.has(realDir)) {
         continue;
       }
-      if (await hasPackageManifest(absDir, workspace.kind, includeTsconfigOnly)) {
-        matchedDirs.set(realDir, absDir);
+      if (await hasPackageManifest(absDir, workspace.kind)) {
+        manifestDirs.set(realDir, absDir);
+      } else if (includeTsconfigOnly && (await isFile(path.join(absDir, "tsconfig.json")))) {
+        tsconfigOnlyDirs.set(realDir, absDir);
       }
     }
   }
 
-  return [...matchedDirs.values()].sort(compareCodeUnits);
+  const resolved: string[] = [...manifestDirs.values()];
+
+  for (const [realDir, absDir] of tsconfigOnlyDirs) {
+    const nestedUnderPackage = await hasAncestorPackageInsideRoot(
+      realDir,
+      realRootDir,
+      workspace.kind,
+      manifestDirs,
+      tsconfigOnlyDirs,
+    );
+    if (!nestedUnderPackage) {
+      resolved.push(absDir);
+    }
+  }
+
+  return resolved.sort(compareCodeUnits);
 }
 
 export async function findWorkspaceRoot(

@@ -205,4 +205,37 @@ describe("findWorkspaceRoot & resolveWorkspacePackageDirs", () => {
     const denoWs = await findWorkspaceRoot(denoLib);
     expect(denoWs?.kind).toBe("deno");
   });
+
+  it("excludes nested tsconfig-only dirs under packages with recursive globs while keeping standalone tsconfig-only packages", async () => {
+    const root = await makeTempDir("rw-recursive-tsconfig-");
+    await writeFile(path.join(root, "pnpm-workspace.yaml"), `packages:\n  - "packages/**"\n`);
+
+    const fooPkg = path.join(root, "packages", "foo");
+    const fooTest = path.join(fooPkg, "test");
+    const fooE2e = path.join(fooPkg, "e2e");
+    const standaloneTs = path.join(root, "packages", "tsonly");
+    const standaloneTsNested = path.join(standaloneTs, "test");
+
+    await mkdir(fooTest, { recursive: true });
+    await mkdir(fooE2e, { recursive: true });
+    await mkdir(standaloneTsNested, { recursive: true });
+
+    await writeFile(path.join(fooPkg, "package.json"), JSON.stringify({ name: "@t/foo" }));
+    await writeFile(path.join(fooPkg, "tsconfig.json"), JSON.stringify({ compilerOptions: {} }));
+    await writeFile(path.join(fooTest, "tsconfig.json"), JSON.stringify({ compilerOptions: {} }));
+    await writeFile(path.join(fooE2e, "tsconfig.json"), JSON.stringify({ compilerOptions: {} }));
+    await writeFile(
+      path.join(standaloneTs, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: {} }),
+    );
+    await writeFile(
+      path.join(standaloneTsNested, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: {} }),
+    );
+
+    const ws = await findWorkspaceRoot({ cwd: root, includeTsconfigOnly: true });
+    expect(ws).toBeDefined();
+    const dirs = await resolveWorkspacePackageDirs(ws!, { includeTsconfigOnly: true });
+    expect(dirs).toEqual([fooPkg, standaloneTs]);
+  });
 });
