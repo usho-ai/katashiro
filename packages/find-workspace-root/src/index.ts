@@ -331,26 +331,20 @@ async function hasPackageManifest(dir: string, kind: WorkspaceKind): Promise<boo
   return false;
 }
 
-async function hasAncestorPackageInsideRoot(
+// Only suppress tsconfig-only directories that sit beneath an already-matched
+// manifest-backed workspace member (so nested test/e2e tsconfigs don't duplicate
+// their parent package, without hiding packages under unmatched or grouping dirs).
+function hasMatchedManifestAncestor(
   realDir: string,
   realRootDir: string,
-  kind: WorkspaceKind,
   manifestDirs: ReadonlyMap<string, string>,
-  tsconfigOnlyDirs: ReadonlyMap<string, string>,
-): Promise<boolean> {
+): boolean {
   let current = path.dirname(realDir);
   while (current !== realRootDir && isPathInside(current, realRootDir)) {
-    if (manifestDirs.has(current) || tsconfigOnlyDirs.has(current)) {
+    if (manifestDirs.has(current)) {
       return true;
     }
-    if (await hasPackageManifest(current, kind)) {
-      return true;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      break;
-    }
-    current = parent;
+    current = path.dirname(current);
   }
   return false;
 }
@@ -428,14 +422,7 @@ export async function resolveWorkspacePackageDirs(
   const resolved: string[] = [...manifestDirs.values()];
 
   for (const [realDir, absDir] of tsconfigOnlyDirs) {
-    const nestedUnderPackage = await hasAncestorPackageInsideRoot(
-      realDir,
-      realRootDir,
-      workspace.kind,
-      manifestDirs,
-      tsconfigOnlyDirs,
-    );
-    if (!nestedUnderPackage) {
+    if (!hasMatchedManifestAncestor(realDir, realRootDir, manifestDirs)) {
       resolved.push(absDir);
     }
   }

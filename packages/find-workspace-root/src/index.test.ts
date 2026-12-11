@@ -206,7 +206,7 @@ describe("findWorkspaceRoot & resolveWorkspacePackageDirs", () => {
     expect(denoWs?.kind).toBe("deno");
   });
 
-  it("excludes nested tsconfig-only dirs under packages with recursive globs while keeping standalone tsconfig-only packages", async () => {
+  it("excludes nested tsconfig-only dirs under matched manifest packages while keeping standalone and grouping-dir tsconfig packages", async () => {
     const root = await makeTempDir("rw-recursive-tsconfig-");
     await writeFile(path.join(root, "pnpm-workspace.yaml"), `packages:\n  - "packages/**"\n`);
 
@@ -214,11 +214,10 @@ describe("findWorkspaceRoot & resolveWorkspacePackageDirs", () => {
     const fooTest = path.join(fooPkg, "test");
     const fooE2e = path.join(fooPkg, "e2e");
     const standaloneTs = path.join(root, "packages", "tsonly");
-    const standaloneTsNested = path.join(standaloneTs, "test");
 
     await mkdir(fooTest, { recursive: true });
     await mkdir(fooE2e, { recursive: true });
-    await mkdir(standaloneTsNested, { recursive: true });
+    await mkdir(standaloneTs, { recursive: true });
 
     await writeFile(path.join(fooPkg, "package.json"), JSON.stringify({ name: "@t/foo" }));
     await writeFile(path.join(fooPkg, "tsconfig.json"), JSON.stringify({ compilerOptions: {} }));
@@ -228,14 +227,30 @@ describe("findWorkspaceRoot & resolveWorkspacePackageDirs", () => {
       path.join(standaloneTs, "tsconfig.json"),
       JSON.stringify({ compilerOptions: {} }),
     );
+    // Grouping directory tsconfig does not suppress tsconfig-only children
     await writeFile(
-      path.join(standaloneTsNested, "tsconfig.json"),
-      JSON.stringify({ compilerOptions: {} }),
+      path.join(root, "packages", "tsconfig.json"),
+      JSON.stringify({ files: [], references: [] }),
     );
 
     const ws = await findWorkspaceRoot({ cwd: root, includeTsconfigOnly: true });
     expect(ws).toBeDefined();
     const dirs = await resolveWorkspacePackageDirs(ws!, { includeTsconfigOnly: true });
-    expect(dirs).toEqual([fooPkg, standaloneTs]);
+    expect(dirs).toEqual([path.join(root, "packages"), fooPkg, standaloneTs]);
+
+    // Unmatched ancestor with package.json does not hide tsconfig-only member beneath it
+    const unmatchedRoot = await makeTempDir("rw-unmatched-ancestor-");
+    await writeFile(path.join(unmatchedRoot, "pnpm-workspace.yaml"), `packages:\n  - "tools/*"\n`);
+    const toolsDir = path.join(unmatchedRoot, "tools");
+    const toolA = path.join(toolsDir, "a");
+    await mkdir(toolA, { recursive: true });
+    await writeFile(path.join(toolsDir, "package.json"), JSON.stringify({ name: "tools-parent" }));
+    await writeFile(path.join(toolA, "tsconfig.json"), JSON.stringify({ compilerOptions: {} }));
+
+    const toolWs = await findWorkspaceRoot({ cwd: toolA, includeTsconfigOnly: true });
+    expect(toolWs?.rootDir).toBe(unmatchedRoot);
+    expect(await resolveWorkspacePackageDirs(toolWs!, { includeTsconfigOnly: true })).toEqual([
+      toolA,
+    ]);
   });
 });
