@@ -58,6 +58,9 @@ function markdownFenceFor(content: string): string {
 }
 
 function renderPackageMarkdown(pkg: PackageExtractionResult): string {
+  if (pkg.files.length === 0) {
+    return "";
+  }
   const sections: string[] = [`# ${pkg.packageName}`];
   for (const file of pkg.files) {
     const fence = markdownFenceFor(file.content);
@@ -72,13 +75,19 @@ function serializePackageForJson(pkg: PackageExtractionResult) {
     relativeDir: pkg.relativeDir,
     files: pkg.files,
     warnings: pkg.warnings,
+    ...(pkg.usage !== undefined ? { usage: pkg.usage } : {}),
   };
 }
 
-function renderPackageJson(pkg: PackageExtractionResult, scope: ExtractionResult["scope"]): string {
+function renderPackageJson(
+  pkg: PackageExtractionResult,
+  scope: ExtractionResult["scope"],
+  emit: ExtractionResult["emit"],
+): string {
   return JSON.stringify(
     {
       scope,
+      emit,
       package: serializePackageForJson(pkg),
     },
     null,
@@ -102,6 +111,7 @@ function renderSingle(result: ExtractionResult, format: OutputFormat): string {
       return JSON.stringify(
         {
           scope: result.scope,
+          emit: result.emit,
           packages: result.packages.map(serializePackageForJson),
           warnings: result.warnings,
         },
@@ -139,7 +149,7 @@ function renderSplit(result: ExtractionResult, format: OutputFormat): readonly R
         content = renderPackageMarkdown(pkg);
         break;
       case "json":
-        content = renderPackageJson(pkg, result.scope);
+        content = renderPackageJson(pkg, result.scope, result.emit);
         break;
       default: {
         const _exhaustive: never = format;

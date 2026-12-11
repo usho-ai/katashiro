@@ -3,26 +3,29 @@ import path from "node:path";
 
 import {
   commentModeSchema,
+  emitModeSchema,
   extractionScopeSchema,
   extractSignatures,
   outputFormatSchema,
   outputLayoutSchema,
   renderSignatures,
+  type ExtractionScope,
+  type OutputLayout,
 } from "@org/core";
 import { defineCommand } from "hacksh";
 import { z } from "zod";
 
-function collectTargets(positionals: readonly string[], pkgFlags: readonly string[]): string[] {
-  const targets: string[] = [];
-  for (const item of [...pkgFlags, ...positionals]) {
+function splitCommaValues(values: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const item of values) {
     for (const part of item.split(",")) {
       const trimmed = part.trim();
       if (trimmed.length > 0) {
-        targets.push(trimmed);
+        out.push(trimmed);
       }
     }
   }
-  return targets;
+  return out;
 }
 
 export const main = defineCommand({
@@ -43,12 +46,17 @@ export const main = defineCommand({
       .default([])
       .meta({ description: "Target package name or path (repeatable)", valueName: "PKG" }),
     scope: extractionScopeSchema
-      .default("all")
-      .meta({ description: "Extraction scope", valueName: "SCOPE" }),
+      .optional()
+      .meta({ description: "Extraction scope (default: all)", valueName: "SCOPE" }),
     public: z
       .boolean()
       .default(false)
       .meta({ description: "Extract only public entry-point APIs (shorthand for --scope public)" }),
+    usedBy: z.array(z.string()).default([]).meta({
+      description: "Filter --scope used to specific consumer packages (repeatable)",
+      valueName: "PKG",
+    }),
+    emit: emitModeSchema.default("dts").meta({ description: "Emission mode", valueName: "MODE" }),
     comments: commentModeSchema
       .default("jsdoc")
       .meta({ description: "Comment preservation mode", valueName: "MODE" }),
@@ -58,8 +66,8 @@ export const main = defineCommand({
       .default(true)
       .meta({ description: "Clean directives, empty exports, and extra blank lines" }),
     layout: outputLayoutSchema
-      .default("single")
-      .meta({ description: "Output layout", valueName: "LAYOUT" }),
+      .optional()
+      .meta({ description: "Output layout (default: single)", valueName: "LAYOUT" }),
     split: z
       .boolean()
       .default(false)
@@ -78,8 +86,38 @@ export const main = defineCommand({
       .meta({ description: "Path to TypeScript compiler binary", valueName: "PATH" }),
   }),
   async run({ args, output, logger }) {
-    const scope = args.public ? "public" : args.scope;
-    const layout = args.split ? "split" : args.layout;
+    const usedBy = splitCommaValues(args.usedBy);
+    const hasUsedBy = usedBy.length > 0;
+
+    if (args.public && args.scope !== undefined && args.scope !== "public") {
+      logger.error(`--public cannot be combined with --scope ${args.scope}`);
+      return 2;
+    }
+    if (hasUsedBy && args.public) {
+      logger.error("--used-by cannot be combined with --public");
+      return 2;
+    }
+    if (hasUsedBy && args.scope !== undefined && args.scope !== "used") {
+      logger.error(`--used-by cannot be combined with --scope ${args.scope}`);
+      return 2;
+    }
+    if (args.split && args.layout !== undefined && args.layout !== "split") {
+      logger.error(`--split cannot be combined with --layout ${args.layout}`);
+      return 2;
+    }
+
+    const scope: ExtractionScope = args.public
+      ? "public"
+      : hasUsedBy
+        ? "used"
+        : (args.scope ?? "all");
+
+    if (args.emit === "skeleton" && scope !== "all") {
+      logger.error(`--emit skeleton cannot be combined with --scope ${scope}`);
+      return 2;
+    }
+
+    const layout: OutputLayout = args.split ? "split" : (args.layout ?? "single");
     const outPath = args.out;
 
     if (layout === "split" && outPath === undefined) {
@@ -87,7 +125,7 @@ export const main = defineCommand({
       return 2;
     }
 
-    const targets = collectTargets(args.positionals, args.pkg);
+    const targets = splitCommaValues([...args.pkg, ...args.positionals]);
     const cwd = args.cwd ?? process.cwd();
 
     let result;
@@ -96,6 +134,8 @@ export const main = defineCommand({
         cwd,
         packages: targets.length > 0 ? targets : undefined,
         scope,
+        emit: args.emit,
+        usedBy: hasUsedBy ? usedBy : undefined,
         comments: args.comments,
         stripInternal: args.stripInternal,
         clean: args.clean,
@@ -112,7 +152,15 @@ export const main = defineCommand({
     }
 
     const emittedAnyFile = result.packages.some((pkg) => pkg.files.length > 0);
-    if (result.packages.length > 0 && !emittedAnyFile && result.warnings.length > 0) {
+    const hasCompilerFailure = result.warnings.some((warning) =>
+      warning.includes("emitted no declarations"),
+    );
+    if (
+      result.packages.length > 0 &&
+      !emittedAnyFile &&
+      result.warnings.length > 0 &&
+      (scope !== "used" || hasCompilerFailure)
+    ) {
       logger.error("No declarations were extracted due to compiler or configuration errors");
       return 1;
     }

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import {
   access,
   mkdtemp,
@@ -13,18 +14,22 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { parseSync } from "oxc-parser";
 import { rolldown } from "rolldown";
 import { dts } from "rolldown-plugin-dts";
 
 import { discoverPackages } from "./discover.ts";
-import { transformDeclaration } from "./transform.ts";
+import { transformDeclaration, transformSkeleton } from "./transform.ts";
 import type {
+  DiscoveredEntryPoint,
   DiscoveredPackage,
   ExtractedFile,
   ExtractionResult,
   ExtractOptions,
   PackageExtractionResult,
+  PackageUsage,
 } from "./types.ts";
+import { collectUsage } from "./usage.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -42,6 +47,14 @@ function toPosixPath(filePath: string): string {
   return filePath.split(path.sep).join("/");
 }
 
+function safeRealpath(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
 function isPathInside(filePath: string, parentDir: string): boolean {
   const rel = path.relative(parentDir, filePath);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -56,9 +69,9 @@ function commonAncestorDir(dirs: readonly string[]): string {
   if (first === undefined) {
     return path.sep;
   }
-  let current = path.resolve(first);
+  let current = safeRealpath(first);
   for (const rawDir of rest) {
-    const target = path.resolve(rawDir);
+    const target = safeRealpath(rawDir);
     while (!isPathInside(target, current)) {
       const parent = path.dirname(current);
       if (parent === current) {
@@ -290,6 +303,65 @@ async function bundleEntryDts(
   }
 }
 
+function collectExportedNamesFromDts(source: string): Set<string> {
+  const parsed = parseSync("bundle.d.ts", source);
+  const exported = new Set<string>();
+  for (const exp of parsed.module.staticExports) {
+    for (const entry of exp.entries) {
+      if (entry.exportName.kind === "Default") {
+        exported.add("default");
+      } else if (entry.exportName.name !== null) {
+        exported.add(entry.exportName.name);
+      }
+    }
+  }
+  return exported;
+}
+
+async function bundleNamedSymbolsFromDts(
+  fullBundle: string,
+  requestedNames: readonly string[],
+  tmpDir: string,
+  index: number,
+  pkgDir: string,
+  pkgName: string,
+  subpath: string,
+  warnings: string[],
+): Promise<string | null> {
+  const exportedNames = collectExportedNamesFromDts(fullBundle);
+  const validNames: string[] = [];
+
+  for (const name of requestedNames) {
+    if (exportedNames.has(name)) {
+      validNames.push(name);
+    } else {
+      warnings.push(`${pkgName}: consumer imports missing symbol "${name}" from "${subpath}"`);
+    }
+  }
+
+  if (validNames.length === 0) {
+    return null;
+  }
+
+  const targetFilename = `__used_target_${index}.d.ts`;
+  const targetPath = path.join(tmpDir, targetFilename);
+  const virtualEntryPath = path.join(tmpDir, `__used_entry_${index}.d.ts`);
+
+  await writeFile(targetPath, fullBundle, "utf8");
+
+  const reExportLines: string[] = [];
+  const nonDefaultNames = validNames.filter((name) => name !== "default");
+  if (nonDefaultNames.length > 0) {
+    reExportLines.push(`export { ${nonDefaultNames.join(", ")} } from "./${targetFilename}";`);
+  }
+  if (validNames.includes("default")) {
+    reExportLines.push(`export { default } from "./${targetFilename}";`);
+  }
+
+  await writeFile(virtualEntryPath, `${reExportLines.join("\n")}\n`, "utf8");
+  return bundleEntryDts(virtualEntryPath, tmpDir, pkgDir);
+}
+
 async function resolveProgramRootDir(
   compiler: string,
   tsconfigPath: string,
@@ -312,7 +384,7 @@ async function resolveProgramRootDir(
     pkgDir,
   );
 
-  const sourceDirs: string[] = [pkgDir];
+  const sourceDirs: string[] = [safeRealpath(pkgDir)];
   for (const rawLine of listResult.stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || !path.isAbsolute(line)) {
@@ -321,11 +393,11 @@ async function resolveProgramRootDir(
     if (DTS_EXT_RE.test(line) || hasNodeModulesSegment(line)) {
       continue;
     }
-    sourceDirs.push(path.dirname(line));
+    sourceDirs.push(path.dirname(safeRealpath(line)));
   }
 
   if (sourceDirs.length === 1 && listResult.exitCode !== 0) {
-    return commonAncestorDir([pkgDir, workspaceRoot]);
+    return commonAncestorDir([safeRealpath(pkgDir), safeRealpath(workspaceRoot)]);
   }
 
   return commonAncestorDir(sourceDirs);
@@ -345,92 +417,148 @@ async function emitPackageDeclarations(
   compiler: string,
   stripInternal: boolean,
 ): Promise<EmitResult> {
-  const outDir = path.join(tmpDir, "out");
+  const realTmpDir = safeRealpath(tmpDir);
+  const realPkgDir = safeRealpath(pkg.dir);
+  const outDir = path.join(realTmpDir, "out");
   const warnings: string[] = [];
 
-  if (pkg.tsconfigPath !== null) {
-    const tsconfigPath = pkg.tsconfigPath;
-    const rootDir = await resolveProgramRootDir(compiler, tsconfigPath, pkg.dir, workspaceRoot);
+  let tsconfigPath = pkg.tsconfigPath !== null ? safeRealpath(pkg.tsconfigPath) : null;
 
-    const runResult = await runCompiler(
-      compiler,
-      [
-        "-p",
-        tsconfigPath,
-        "--noEmit",
-        "false",
-        "--declaration",
-        "true",
-        "--emitDeclarationOnly",
-        "true",
-        "--declarationMap",
-        "false",
-        "--sourceMap",
-        "false",
-        "--composite",
-        "false",
-        "--incremental",
-        "false",
-        "--noEmitOnError",
-        "false",
-        "--stripInternal",
-        stripInternal ? "true" : "false",
-        "--outDir",
-        outDir,
-        "--rootDir",
-        rootDir,
-      ],
-      pkg.dir,
-    );
+  if (tsconfigPath === null) {
+    const sourceFiles = (
+      await collectFilesRecursive(
+        realPkgDir,
+        (filePath) =>
+          TS_SOURCE_RE.test(filePath) &&
+          !DTS_EXT_RE.test(filePath) &&
+          !TEST_SOURCE_RE.test(filePath),
+      )
+    ).map(safeRealpath);
 
-    const dtsFiles = await collectFilesRecursive(outDir, (filePath) => DTS_EXT_RE.test(filePath));
-    appendCompilerWarning(warnings, pkg.name, runResult, dtsFiles.length);
+    if (sourceFiles.length === 0) {
+      warnings.push(`${pkg.name}: no TypeScript source files found`);
+      return { outDir, rootDir: realPkgDir, dtsFiles: [], warnings };
+    }
 
-    return { outDir, rootDir, dtsFiles, warnings };
+    const tmpTsconfigPath = path.join(realTmpDir, "tsconfig.json");
+    const tmpTsconfig = {
+      compilerOptions: {
+        target: "ESNext",
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        strict: true,
+        skipLibCheck: true,
+        allowImportingTsExtensions: true,
+        esModuleInterop: true,
+      },
+      files: sourceFiles,
+    };
+    await writeFile(tmpTsconfigPath, JSON.stringify(tmpTsconfig, null, 2), "utf8");
+    tsconfigPath = tmpTsconfigPath;
   }
 
+  const rootDir = await resolveProgramRootDir(compiler, tsconfigPath, realPkgDir, workspaceRoot);
+
+  const runResult = await runCompiler(
+    compiler,
+    [
+      "-p",
+      tsconfigPath,
+      "--noEmit",
+      "false",
+      "--declaration",
+      "true",
+      "--emitDeclarationOnly",
+      "true",
+      "--declarationMap",
+      "false",
+      "--sourceMap",
+      "false",
+      "--composite",
+      "false",
+      "--incremental",
+      "false",
+      "--noEmitOnError",
+      "false",
+      "--stripInternal",
+      stripInternal ? "true" : "false",
+      "--outDir",
+      outDir,
+      "--rootDir",
+      rootDir,
+    ],
+    realPkgDir,
+  );
+
+  const dtsFiles = await collectFilesRecursive(outDir, (filePath) => DTS_EXT_RE.test(filePath));
+  appendCompilerWarning(warnings, pkg.name, runResult, dtsFiles.length);
+
+  return { outDir, rootDir, dtsFiles, warnings };
+}
+
+async function extractPackageSkeleton(
+  pkg: DiscoveredPackage,
+  workspaceRoot: string,
+  options: ExtractOptions,
+): Promise<PackageExtractionResult> {
   const sourceFiles = await collectFilesRecursive(
     pkg.dir,
     (filePath) =>
       TS_SOURCE_RE.test(filePath) && !DTS_EXT_RE.test(filePath) && !TEST_SOURCE_RE.test(filePath),
   );
 
-  if (sourceFiles.length === 0) {
-    warnings.push(`${pkg.name}: no TypeScript source files found`);
-    return { outDir, rootDir: pkg.dir, dtsFiles: [], warnings };
+  const files: ExtractedFile[] = [];
+  for (const filePath of sourceFiles) {
+    const raw = await readFile(filePath, "utf8");
+    const content = transformSkeleton(raw, filePath, {
+      comments: options.comments,
+      clean: options.clean,
+      stripInternal: options.stripInternal,
+    });
+    files.push({
+      relativePath: toPosixPath(path.relative(workspaceRoot, filePath)),
+      content,
+    });
   }
 
-  const tmpTsconfigPath = path.join(tmpDir, "tsconfig.json");
-  const tmpTsconfig = {
-    compilerOptions: {
-      target: "ESNext",
-      module: "NodeNext",
-      moduleResolution: "NodeNext",
-      strict: true,
-      skipLibCheck: true,
-      allowImportingTsExtensions: true,
-      esModuleInterop: true,
-      noEmit: false,
-      declaration: true,
-      emitDeclarationOnly: true,
-      declarationMap: false,
-      sourceMap: false,
-      composite: false,
-      incremental: false,
-      noEmitOnError: false,
-      stripInternal,
-      outDir,
-      rootDir: pkg.dir,
-    },
-    files: sourceFiles,
+  files.sort((a, b) => compareCodeUnits(a.relativePath, b.relativePath));
+
+  return {
+    packageName: pkg.name,
+    packageDir: pkg.dir,
+    relativeDir: pkg.relativeDir,
+    files,
+    warnings: [],
   };
-  await writeFile(tmpTsconfigPath, JSON.stringify(tmpTsconfig, null, 2), "utf8");
+}
 
-  const runResult = await runCompiler(compiler, ["-p", tmpTsconfigPath], pkg.dir);
-  const dtsFiles = await collectFilesRecursive(outDir, (filePath) => DTS_EXT_RE.test(filePath));
-  appendCompilerWarning(warnings, pkg.name, runResult, dtsFiles.length);
+async function resolveEntryDtsBundle(
+  entry: DiscoveredEntryPoint,
+  pkg: DiscoveredPackage,
+  emitted: EmitResult,
+  realWorkspaceRoot: string,
+  warnings: string[],
+): Promise<{ readonly relativePath: string; readonly bundled: string } | null> {
+  if (DTS_EXT_RE.test(entry.sourcePath)) {
+    const bundled = await bundleEntryDts(entry.sourcePath, pkg.dir, pkg.dir);
+    return { relativePath: entry.relativeSourcePath, bundled };
+  }
 
-  return { outDir, rootDir: pkg.dir, dtsFiles, warnings };
+  const relDts = sourcePathToDtsRelative(safeRealpath(entry.sourcePath), emitted.rootDir);
+  const emittedEntryDts = path.join(emitted.outDir, relDts);
+
+  if (!(await fileExists(emittedEntryDts))) {
+    warnings.push(
+      `${pkg.name}: declaration was not emitted for entry point ${entry.relativeSourcePath}`,
+    );
+    return null;
+  }
+
+  const bundled = await bundleEntryDts(emittedEntryDts, emitted.outDir, pkg.dir);
+  const relativePath = toPosixPath(
+    path.relative(realWorkspaceRoot, path.join(emitted.rootDir, relDts)),
+  );
+  return { relativePath, bundled };
 }
 
 async function extractPackage(
@@ -438,7 +566,115 @@ async function extractPackage(
   workspaceRoot: string,
   compiler: string,
   options: ExtractOptions,
+  pkgUsage?: PackageUsage,
 ): Promise<PackageExtractionResult> {
+  const realWorkspaceRoot = safeRealpath(workspaceRoot);
+  const realPkgDir = safeRealpath(pkg.dir);
+
+  if (options.scope === "used") {
+    const resolvedUsage: PackageUsage = pkgUsage ?? { usedBy: [], subpaths: {} };
+    const usedSubpaths = Object.entries(resolvedUsage.subpaths);
+    if (usedSubpaths.length === 0) {
+      return {
+        packageName: pkg.name,
+        packageDir: pkg.dir,
+        relativeDir: pkg.relativeDir,
+        files: [],
+        warnings: [],
+        usage: resolvedUsage,
+      };
+    }
+
+    const usedEntries: {
+      readonly subpath: string;
+      readonly entry: DiscoveredEntryPoint;
+      readonly usage: PackageUsage["subpaths"][string];
+    }[] = [];
+    for (const [subpath, subUsage] of usedSubpaths) {
+      const entry = pkg.entryPoints.find((item) => item.exportPath === subpath);
+      if (entry !== undefined) {
+        usedEntries.push({ subpath, entry, usage: subUsage });
+      }
+    }
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "signatures-"));
+    const warnings: string[] = [];
+
+    try {
+      const allPrebuiltDtsEntries =
+        usedEntries.length > 0 &&
+        usedEntries.every(({ entry }) => DTS_EXT_RE.test(entry.sourcePath));
+
+      const emitted: EmitResult = allPrebuiltDtsEntries
+        ? { outDir: tmpDir, rootDir: realPkgDir, dtsFiles: [], warnings: [] }
+        : await emitPackageDeclarations(
+            pkg,
+            workspaceRoot,
+            tmpDir,
+            compiler,
+            options.stripInternal,
+          );
+      warnings.push(...emitted.warnings);
+
+      const files: ExtractedFile[] = [];
+      let virtualIdx = 0;
+
+      for (const { subpath, entry, usage: subUsage } of usedEntries) {
+        const entryResult = await resolveEntryDtsBundle(
+          entry,
+          pkg,
+          emitted,
+          realWorkspaceRoot,
+          warnings,
+        );
+        if (entryResult === null) {
+          continue;
+        }
+
+        let finalDts: string | null = entryResult.bundled;
+        if (subUsage.kind === "named") {
+          finalDts = await bundleNamedSymbolsFromDts(
+            entryResult.bundled,
+            subUsage.names,
+            tmpDir,
+            virtualIdx,
+            pkg.dir,
+            pkg.name,
+            subpath,
+            warnings,
+          );
+          virtualIdx += 1;
+        }
+
+        if (finalDts === null) {
+          continue;
+        }
+
+        const content = transformDeclaration(finalDts, {
+          comments: options.comments,
+          clean: options.clean,
+        });
+        files.push({
+          relativePath: entryResult.relativePath,
+          content,
+        });
+      }
+
+      files.sort((a, b) => compareCodeUnits(a.relativePath, b.relativePath));
+
+      return {
+        packageName: pkg.name,
+        packageDir: pkg.dir,
+        relativeDir: pkg.relativeDir,
+        files,
+        warnings,
+        usage: resolvedUsage,
+      };
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  }
+
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "signatures-"));
   const warnings: string[] = [];
 
@@ -448,8 +684,8 @@ async function extractPackage(
       pkg.entryPoints.length > 0 &&
       pkg.entryPoints.every((entry) => DTS_EXT_RE.test(entry.sourcePath));
 
-    const emitted = allPrebuiltDtsEntries
-      ? { outDir: tmpDir, rootDir: pkg.dir, dtsFiles: [], warnings: [] }
+    const emitted: EmitResult = allPrebuiltDtsEntries
+      ? { outDir: tmpDir, rootDir: realPkgDir, dtsFiles: [], warnings: [] }
       : await emitPackageDeclarations(pkg, workspaceRoot, tmpDir, compiler, options.stripInternal);
     warnings.push(...emitted.warnings);
 
@@ -462,10 +698,10 @@ async function extractPackage(
         }
         const relFromRoot = path.relative(emitted.outDir, dtsPath);
         const originalPath = path.join(emitted.rootDir, relFromRoot);
-        if (!isPathInside(originalPath, pkg.dir)) {
+        if (!isPathInside(originalPath, realPkgDir)) {
           continue;
         }
-        const mappedWorkspacePath = toPosixPath(path.relative(workspaceRoot, originalPath));
+        const mappedWorkspacePath = toPosixPath(path.relative(realWorkspaceRoot, originalPath));
         const raw = await readFile(dtsPath, "utf8");
         const content = transformDeclaration(raw, {
           comments: options.comments,
@@ -482,39 +718,22 @@ async function extractPackage(
       }
 
       for (const entry of pkg.entryPoints) {
-        if (DTS_EXT_RE.test(entry.sourcePath)) {
-          const bundled = await bundleEntryDts(entry.sourcePath, pkg.dir, pkg.dir);
-          const content = transformDeclaration(bundled, {
-            comments: options.comments,
-            clean: options.clean,
-          });
-          files.push({
-            relativePath: entry.relativeSourcePath,
-            content,
-          });
+        const entryResult = await resolveEntryDtsBundle(
+          entry,
+          pkg,
+          emitted,
+          realWorkspaceRoot,
+          warnings,
+        );
+        if (entryResult === null) {
           continue;
         }
-
-        const relDts = sourcePathToDtsRelative(entry.sourcePath, emitted.rootDir);
-        const emittedEntryDts = path.join(emitted.outDir, relDts);
-
-        if (!(await fileExists(emittedEntryDts))) {
-          warnings.push(
-            `${pkg.name}: declaration was not emitted for entry point ${entry.relativeSourcePath}`,
-          );
-          continue;
-        }
-
-        const bundled = await bundleEntryDts(emittedEntryDts, emitted.outDir, pkg.dir);
-        const content = transformDeclaration(bundled, {
+        const content = transformDeclaration(entryResult.bundled, {
           comments: options.comments,
           clean: options.clean,
         });
-        const relativePath = toPosixPath(
-          path.relative(workspaceRoot, path.join(emitted.rootDir, relDts)),
-        );
         files.push({
-          relativePath,
+          relativePath: entryResult.relativePath,
           content,
         });
       }
@@ -536,17 +755,70 @@ async function extractPackage(
 
 export async function extractSignatures(options: ExtractOptions): Promise<ExtractionResult> {
   const cwd = path.resolve(options.cwd);
+  const emit = options.emit ?? "dts";
+
+  if (emit === "skeleton") {
+    if (options.scope !== "all") {
+      throw new Error(
+        `emit "skeleton" is only supported with scope "all" (got "${options.scope}")`,
+      );
+    }
+    if (options.usedBy && options.usedBy.length > 0) {
+      throw new Error(`emit "skeleton" cannot be combined with usedBy`);
+    }
+
+    const discovered = await discoverPackages({
+      cwd,
+      targets: options.packages,
+    });
+    const warnings: string[] = [];
+    if (options.compiler) {
+      warnings.push(`--compiler is ignored when emit is "skeleton"`);
+    }
+
+    const packages: PackageExtractionResult[] = [];
+    for (const pkg of discovered) {
+      packages.push(await extractPackageSkeleton(pkg, cwd, options));
+    }
+
+    return {
+      cwd,
+      scope: options.scope,
+      emit,
+      packages,
+      warnings,
+    };
+  }
+
+  const allWorkspacePackages = await discoverPackages({ cwd });
   const discovered = await discoverPackages({
     cwd,
     targets: options.packages,
   });
-  const compiler = await resolveCompiler(cwd, options.compiler);
 
-  const packages: PackageExtractionResult[] = [];
   const allWarnings: string[] = [];
+  let usageByPackage: Readonly<Record<string, PackageUsage>> | undefined;
+
+  if (options.scope === "used") {
+    if (allWorkspacePackages.length <= 1 && (!options.usedBy || options.usedBy.length === 0)) {
+      throw new Error(
+        `scope "used" requires a monorepo with consumer packages (found ${allWorkspacePackages.length} package)`,
+      );
+    }
+    const usageResult = await collectUsage({
+      cwd,
+      packages: options.packages,
+      consumers: options.usedBy,
+    });
+    usageByPackage = usageResult.byPackage;
+    allWarnings.push(...usageResult.warnings);
+  }
+
+  const compiler = await resolveCompiler(cwd, options.compiler);
+  const packages: PackageExtractionResult[] = [];
 
   for (const pkg of discovered) {
-    const pkgResult = await extractPackage(pkg, cwd, compiler, options);
+    const pkgResult = await extractPackage(pkg, cwd, compiler, options, usageByPackage?.[pkg.name]);
     packages.push(pkgResult);
     allWarnings.push(...pkgResult.warnings);
   }
@@ -554,6 +826,7 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
   return {
     cwd,
     scope: options.scope,
+    emit,
     packages,
     warnings: allWarnings,
   };

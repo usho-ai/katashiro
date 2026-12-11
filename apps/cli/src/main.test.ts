@@ -122,4 +122,74 @@ describe("signatures CLI", () => {
     const result = await runTestCommand(main, ["--cwd", root, "--compiler", "/usr/bin/false"]);
     expect(result.exitCode).toBe(1);
   });
+
+  it("extracts skeleton output with --emit skeleton", async () => {
+    const root = await makeFixtureRepo();
+    const result = await runTestCommand(main, ["--cwd", root, "--emit", "skeleton"]);
+    expect(result.exitCode).toBe(0);
+    const textOutput = result.events
+      .filter((e) => e.type === "output" && e.kind === "text")
+      .map((e) => (e.type === "output" && e.kind === "text" ? e.text : ""))
+      .join("");
+    expect(textOutput).toContain("export function add(a: number, b: number): number {}");
+    expect(textOutput).not.toContain("secretHelper(a)");
+  });
+
+  it("supports --scope used, --used-by, zero-usage exit 0, and JSON usage metadata", async () => {
+    const root = await makeFixtureRepo();
+    const appDir = path.join(root, "packages", "app");
+    await mkdir(path.join(appDir, "src"), { recursive: true });
+    await writeFile(path.join(appDir, "package.json"), JSON.stringify({ name: "@demo/app" }));
+    await writeFile(
+      path.join(appDir, "src", "index.ts"),
+      `import { add } from "@demo/math";\nexport const sum = add(1, 2);\n`,
+    );
+
+    const usedResult = await runTestCommand(main, [
+      "--cwd",
+      root,
+      "--used-by",
+      "@demo/app",
+      "--format",
+      "json",
+    ]);
+    expect(usedResult.exitCode).toBe(0);
+    const jsonText = usedResult.events
+      .filter((e) => e.type === "output" && e.kind === "text")
+      .map((e) => (e.type === "output" && e.kind === "text" ? e.text : ""))
+      .join("");
+    const parsed: unknown = JSON.parse(jsonText);
+    expect(parsed).toMatchObject({
+      scope: "used",
+      emit: "dts",
+    });
+    expect(jsonText).toContain(`"@demo/app"`);
+
+    const zeroUsage = await runTestCommand(main, [
+      "--cwd",
+      root,
+      "--scope",
+      "used",
+      "--pkg",
+      "@demo/app",
+    ]);
+    expect(zeroUsage.exitCode).toBe(0);
+  });
+
+  it("rejects conflicting flags with exit code 2", async () => {
+    const root = await makeFixtureRepo();
+    const invalidCombos: string[][] = [
+      ["--cwd", root, "--public", "--scope", "all"],
+      ["--cwd", root, "--used-by", "@demo/math", "--public"],
+      ["--cwd", root, "--used-by", "@demo/math", "--scope", "public"],
+      ["--cwd", root, "--emit", "skeleton", "--public"],
+      ["--cwd", root, "--emit", "skeleton", "--used-by", "@demo/math"],
+      ["--cwd", root, "--split", "--layout", "single", "-o", path.join(root, "out")],
+    ];
+
+    for (const argv of invalidCombos) {
+      const result = await runTestCommand(main, argv);
+      expect(result.exitCode).toBe(2);
+    }
+  });
 });

@@ -336,4 +336,235 @@ describe("extractSignatures", () => {
     expect(result.packages[0]?.files[0]?.relativePath).toBe("types.d.ts");
     expect(result.packages[0]?.files[0]?.content).toContain("interface Prebuilt");
   });
+
+  it("never leaks .d.ts into source tree when a package without tsconfig imports a sibling", async () => {
+    const root = await makeTempDir("sig-extract-notsconfig-cross-");
+    await writeFile(path.join(root, "pnpm-workspace.yaml"), `packages:\n  - "packages/*"\n`);
+
+    const aDir = path.join(root, "packages", "a");
+    const bDir = path.join(root, "packages", "b");
+    await mkdir(path.join(aDir, "src"), { recursive: true });
+    await mkdir(path.join(bDir, "src"), { recursive: true });
+
+    await writeFile(
+      path.join(bDir, "package.json"),
+      JSON.stringify({ name: "@nots/b", type: "module", exports: { ".": "./src/index.ts" } }),
+    );
+    await writeFile(
+      path.join(bDir, "src", "index.ts"),
+      `export interface BType { readonly v: number; }\nexport function getB(): BType { return { v: 1 }; }\n`,
+    );
+
+    await writeFile(
+      path.join(aDir, "package.json"),
+      JSON.stringify({ name: "@nots/a", type: "module", exports: { ".": "./src/index.ts" } }),
+    );
+    await writeFile(
+      path.join(aDir, "src", "index.ts"),
+      `import { getB, type BType } from "../../b/src/index.ts";\nexport function useB(): BType { return getB(); }\n`,
+    );
+
+    const snapshotTree = async (dir: string): Promise<string[]> => {
+      const files: string[] = [];
+      const walk = async (cur: string): Promise<void> => {
+        for (const entry of await readdir(cur, { withFileTypes: true })) {
+          const full = path.join(cur, entry.name);
+          if (entry.isDirectory()) {
+            await walk(full);
+          } else {
+            files.push(path.relative(dir, full));
+          }
+        }
+      };
+      await walk(dir);
+      return files.sort();
+    };
+
+    const beforeTree = await snapshotTree(root);
+
+    const result = await extractSignatures({
+      cwd: root,
+      packages: ["@nots/a"],
+      scope: "all",
+      comments: "jsdoc",
+      stripInternal: false,
+      clean: true,
+    });
+
+    expect(await snapshotTree(root)).toEqual(beforeTree);
+    expect(result.packages[0]?.files.map((f) => f.relativePath)).toEqual([
+      "packages/a/src/index.d.ts",
+    ]);
+    expect(result.packages[0]?.files[0]?.content).toContain("useB");
+  });
+
+  it("extracts only used exports and transitive types in used scope and handles stale imports", async () => {
+    const root = await makeTempDir("sig-extract-used-");
+    await writeFile(path.join(root, "pnpm-workspace.yaml"), `packages:\n  - "packages/*"\n`);
+
+    const tsconfig = JSON.stringify({
+      compilerOptions: {
+        target: "ES2023",
+        module: "nodenext",
+        moduleResolution: "nodenext",
+        strict: true,
+        noEmit: true,
+        allowImportingTsExtensions: true,
+      },
+      include: ["src"],
+    });
+
+    const coreDir = path.join(root, "packages", "core");
+    const appDir = path.join(root, "packages", "app");
+    const unusedDir = path.join(root, "packages", "unused");
+    await mkdir(path.join(coreDir, "src"), { recursive: true });
+    await mkdir(path.join(appDir, "src"), { recursive: true });
+    await mkdir(path.join(unusedDir, "src"), { recursive: true });
+
+    await writeFile(
+      path.join(coreDir, "package.json"),
+      JSON.stringify({ name: "@used/core", type: "module", exports: { ".": "./dist/index.js" } }),
+    );
+    await writeFile(path.join(coreDir, "tsconfig.json"), tsconfig);
+    await writeFile(
+      path.join(coreDir, "src", "index.ts"),
+      [
+        `export interface TransitiveArg { readonly id: string; }`,
+        `export function usedFn(arg: TransitiveArg): boolean { return arg.id.length > 0; }`,
+        `export function unusedFn(): number { return 42; }`,
+      ].join("\n"),
+    );
+
+    await writeFile(
+      path.join(appDir, "package.json"),
+      JSON.stringify({ name: "@used/app", type: "module" }),
+    );
+    await writeFile(path.join(appDir, "tsconfig.json"), tsconfig);
+    await writeFile(
+      path.join(appDir, "src", "index.ts"),
+      `import { usedFn, staleMissingSymbol } from "@used/core";\nexport { usedFn, staleMissingSymbol };\n`,
+    );
+
+    await writeFile(
+      path.join(unusedDir, "package.json"),
+      JSON.stringify({ name: "@used/unused", type: "module" }),
+    );
+    await writeFile(path.join(unusedDir, "tsconfig.json"), tsconfig);
+    await writeFile(path.join(unusedDir, "src", "index.ts"), `export const lonely = 1;\n`);
+
+    const result = await extractSignatures({
+      cwd: root,
+      scope: "used",
+      comments: "jsdoc",
+      stripInternal: false,
+      clean: true,
+    });
+
+    const corePkg = result.packages.find((p) => p.packageName === "@used/core");
+    expect(corePkg?.usage).toEqual({
+      usedBy: ["@used/app"],
+      subpaths: {
+        ".": {
+          kind: "named",
+          names: ["staleMissingSymbol", "usedFn"],
+          usedBy: ["@used/app"],
+        },
+      },
+    });
+    const coreContent = corePkg?.files[0]?.content ?? "";
+    expect(coreContent).toContain("usedFn");
+    expect(coreContent).toContain("TransitiveArg");
+    expect(coreContent).not.toContain("unusedFn");
+
+    expect(result.warnings).toContainEqual(
+      expect.stringContaining('missing symbol "staleMissingSymbol"'),
+    );
+
+    const unusedPkg = result.packages.find((p) => p.packageName === "@used/unused");
+    expect(unusedPkg?.files).toEqual([]);
+    expect(unusedPkg?.usage).toEqual({ usedBy: [], subpaths: {} });
+  });
+
+  it("extracts syntax-level skeletons including nested methods and tsx files", async () => {
+    const root = await makeTempDir("sig-extract-skeleton-");
+    await mkdir(path.join(root, "src"), { recursive: true });
+    await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "skel-pkg" }));
+    await writeFile(
+      path.join(root, "src", "mod.ts"),
+      [
+        `// line comment`,
+        `/** Public helper */`,
+        `function unexportedHelper(x: number): number {`,
+        `  // inner comment`,
+        `  return x + 1;`,
+        `}`,
+        `/** @internal */`,
+        `export function secret(): void {`,
+        `  console.log("secret");`,
+        `}`,
+        `export const exprArrow = (n: number): number => n * 2;`,
+        `export const obj = register({`,
+        `  run(input: string) {`,
+        `    const temp = input.trim();`,
+        `    return temp;`,
+        `  },`,
+        `});`,
+        `export class Service {`,
+        `  static {`,
+        `    const init = true;`,
+        `  }`,
+        `  constructor(public readonly name: string) {`,
+        `    console.log(name);`,
+        `  }`,
+        `  get label(): string {`,
+        `    return this.name;`,
+        `  }`,
+        `}`,
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(root, "src", "view.tsx"),
+      `export function View({ title }: { title: string }) {\n  return <div>{title}</div>;\n}\n`,
+    );
+
+    const result = await extractSignatures({
+      cwd: root,
+      scope: "all",
+      emit: "skeleton",
+      comments: "jsdoc",
+      stripInternal: true,
+      clean: true,
+    });
+
+    expect(result.emit).toBe("skeleton");
+    const modContent = result.packages[0]?.files.find((f) =>
+      f.relativePath.endsWith("mod.ts"),
+    )?.content;
+    expect(modContent).toContain("/** Public helper */");
+    expect(modContent).toContain("function unexportedHelper(x: number): number {}");
+    expect(modContent).not.toContain("// line comment");
+    expect(modContent).not.toContain("// inner comment");
+    expect(modContent).not.toContain("secret");
+    expect(modContent).toContain("export const exprArrow = (n: number): number => n * 2;");
+    expect(modContent).toContain("run(input: string) {}");
+    expect(modContent).toContain("static {}");
+    expect(modContent).toContain("constructor(public readonly name: string) {}");
+    expect(modContent).toContain("get label(): string {}");
+
+    const tsxContent = result.packages[0]?.files.find((f) =>
+      f.relativePath.endsWith("view.tsx"),
+    )?.content;
+    expect(tsxContent).toBe("export function View({ title }: { title: string }) {}");
+
+    await expect(
+      extractSignatures({
+        cwd: root,
+        scope: "public",
+        emit: "skeleton",
+        comments: "jsdoc",
+        stripInternal: false,
+        clean: true,
+      }),
+    ).rejects.toThrow(/emit "skeleton" is only supported with scope "all"/);
+  });
 });

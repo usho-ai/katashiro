@@ -6,6 +6,7 @@ import type { ExtractionResult } from "./types.ts";
 const fixtureResult: ExtractionResult = {
   cwd: "/repo",
   scope: "public",
+  emit: "dts",
   warnings: ["minor warning"],
   packages: [
     {
@@ -13,6 +14,12 @@ const fixtureResult: ExtractionResult = {
       packageDir: "/repo/packages/core",
       relativeDir: "packages/core",
       warnings: [],
+      usage: {
+        usedBy: ["@org/cli"],
+        subpaths: {
+          ".": { kind: "named", names: ["add"], usedBy: ["@org/cli"] },
+        },
+      },
       files: [
         {
           relativePath: "packages/core/src/index.d.ts",
@@ -73,7 +80,19 @@ describe("renderSignatures", () => {
       const parsed: unknown = JSON.parse(out.content);
       expect(parsed).toMatchObject({
         scope: "public",
+        emit: "dts",
         warnings: ["minor warning"],
+        packages: [
+          {
+            packageName: "@org/core",
+            usage: {
+              usedBy: ["@org/cli"],
+            },
+          },
+          {
+            packageName: "plain-utils",
+          },
+        ],
       });
       expect(out.content).not.toContain("/repo/packages/core");
     }
@@ -83,6 +102,7 @@ describe("renderSignatures", () => {
     const fencedResult: ExtractionResult = {
       cwd: "/repo",
       scope: "public",
+      emit: "dts",
       warnings: [],
       packages: [
         {
@@ -113,6 +133,7 @@ describe("renderSignatures", () => {
     const collidingResult: ExtractionResult = {
       cwd: "/repo",
       scope: "public",
+      emit: "dts",
       warnings: [],
       packages: [
         {
