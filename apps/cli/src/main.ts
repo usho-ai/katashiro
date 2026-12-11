@@ -15,6 +15,8 @@ import {
 import { defineCommand } from "hacksh";
 import { z } from "zod";
 
+import pkg from "../package.json" with { type: "json" };
+
 function splitCommaValues(values: readonly string[]): string[] {
   const out: string[] = [];
   for (const item of values) {
@@ -30,7 +32,7 @@ function splitCommaValues(values: readonly string[]): string[] {
 
 export const main = defineCommand({
   name: "katashiro",
-  version: "0.0.0",
+  version: pkg.version,
   description: "Extract TypeScript declarations and public API signatures",
   args: z.object({
     positionals: z

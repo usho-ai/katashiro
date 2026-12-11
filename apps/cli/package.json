@@ -1,7 +1,25 @@
 {
   "name": "@katashiro/cli",
   "version": "0.0.0",
+  "description": "Extract TypeScript declarations and syntax skeletons from any package or monorepo",
+  "keywords": [
+    "ast",
+    "cli",
+    "dts",
+    "llm",
+    "signatures",
+    "typescript"
+  ],
+  "homepage": "https://github.com/usho-ai/katashiro#readme",
+  "bugs": {
+    "url": "https://github.com/usho-ai/katashiro/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/usho-ai/katashiro.git",
+    "directory": "apps/cli"
+  },
   "bin": {
     "katashiro": "./bin/katashiro"
   },
