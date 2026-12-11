@@ -1,5 +1,5 @@
 {
-  "name": "@org/root-workspace",
+  "name": "@org/find-workspace-root",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",

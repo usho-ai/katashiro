@@ -13,7 +13,11 @@ export interface WorkspaceRoot {
   readonly configPath: string;
 }
 
-export interface FindWorkspaceRootOptions {
+export interface ResolveWorkspacePackageDirsOptions {
+  readonly includeTsconfigOnly?: boolean;
+}
+
+export interface FindWorkspaceRootOptions extends ResolveWorkspacePackageDirsOptions {
   readonly cwd?: string;
   readonly verifyMembership?: boolean;
 }
@@ -41,6 +45,8 @@ const denoWorkspaceSchema = z.object({
 const lernaConfigSchema = z.object({
   packages: z.array(z.string()).optional(),
 });
+
+const GLOB_EXCLUDE_NODE_MODULES = ["**/node_modules/**", "node_modules"];
 
 function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -81,18 +87,18 @@ async function isDirectory(dirPath: string): Promise<boolean> {
   }
 }
 
-function stripJsoncComments(source: string): string {
-  let out = "";
+function stripJsoncCommentsAndTrailingCommas(source: string): string {
+  const withoutComments: string[] = [];
   let inString = false;
   let escaped = false;
   let i = 0;
 
   while (i < source.length) {
-    const ch = source[i];
+    const ch = source[i]!;
     const next = source[i + 1];
 
     if (inString) {
-      out += ch;
+      withoutComments.push(ch);
       if (escaped) {
         escaped = false;
       } else if (ch === "\\") {
@@ -106,7 +112,7 @@ function stripJsoncComments(source: string): string {
 
     if (ch === '"') {
       inString = true;
-      out += ch;
+      withoutComments.push(ch);
       i += 1;
       continue;
     }
@@ -128,20 +134,67 @@ function stripJsoncComments(source: string): string {
       continue;
     }
 
-    out += ch;
+    withoutComments.push(ch);
     i += 1;
   }
 
-  return out.replace(/,\s*([}\]])/g, "$1");
+  // Second string-aware pass to remove trailing commas before `}` or `]`
+  const clean = withoutComments.join("");
+  const out: string[] = [];
+  inString = false;
+  escaped = false;
+
+  for (let idx = 0; idx < clean.length; idx += 1) {
+    const ch = clean[idx]!;
+    if (inString) {
+      out.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out.push(ch);
+      continue;
+    }
+
+    if (ch === ",") {
+      let lookahead = idx + 1;
+      while (lookahead < clean.length && /\s/.test(clean[lookahead]!)) {
+        lookahead += 1;
+      }
+      const nextSig = clean[lookahead];
+      if (nextSig === "}" || nextSig === "]") {
+        continue;
+      }
+    }
+
+    out.push(ch);
+  }
+
+  return out.join("");
 }
 
-function parseJsonSafe(raw: string, filePath: string, allowJsonc = false): unknown {
-  const text = allowJsonc ? stripJsoncComments(raw) : raw;
+function tryParseJson(raw: string, allowJsonc = false): unknown {
+  const text = allowJsonc ? stripJsoncCommentsAndTrailingCommas(raw) : raw;
   try {
     return JSON.parse(text);
-  } catch (error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to parse ${filePath}: ${detail}`);
+  } catch {
+    return undefined;
+  }
+}
+
+async function tryReadFile(filePath: string): Promise<string | undefined> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch {
+    return undefined;
   }
 }
 
@@ -192,12 +245,18 @@ async function readWorkspaceAtDir(dir: string): Promise<WorkspaceRoot | undefine
   for (const filename of ["pnpm-workspace.yaml", "pnpm-workspace.yml"]) {
     const configPath = path.join(dir, filename);
     if (await isFile(configPath)) {
-      const raw = await readFile(configPath, "utf8");
-      const parsed: unknown = parseYaml(raw);
-      const result = pnpmWorkspaceSchema.safeParse(parsed);
-      const patterns = result.success ? nonEmptyTrimmedPatterns(result.data.packages) : null;
-      if (patterns !== null) {
-        return { kind: "pnpm", rootDir: dir, patterns, configPath };
+      const raw = await tryReadFile(configPath);
+      if (raw !== undefined) {
+        try {
+          const parsed: unknown = parseYaml(raw);
+          const result = pnpmWorkspaceSchema.safeParse(parsed);
+          const patterns = result.success ? nonEmptyTrimmedPatterns(result.data.packages) : null;
+          if (patterns !== null) {
+            return { kind: "pnpm", rootDir: dir, patterns, configPath };
+          }
+        } catch {
+          // Ignore malformed YAML when probing workspace configs.
+        }
       }
     }
   }
@@ -205,17 +264,19 @@ async function readWorkspaceAtDir(dir: string): Promise<WorkspaceRoot | undefine
   // 2. package.json workspaces
   const pkgJsonPath = path.join(dir, "package.json");
   if (await isFile(pkgJsonPath)) {
-    const raw = await readFile(pkgJsonPath, "utf8");
-    const parsed = parseJsonSafe(raw, pkgJsonPath);
-    const result = packageJsonWorkspaceSchema.safeParse(parsed);
-    if (result.success && result.data.workspaces !== undefined) {
-      const rawPatterns = Array.isArray(result.data.workspaces)
-        ? result.data.workspaces
-        : result.data.workspaces.packages;
-      const patterns = nonEmptyTrimmedPatterns(rawPatterns);
-      if (patterns !== null) {
-        const kind = await detectPackageJsonWorkspaceKind(dir, result.data.packageManager);
-        return { kind, rootDir: dir, patterns, configPath: pkgJsonPath };
+    const raw = await tryReadFile(pkgJsonPath);
+    if (raw !== undefined) {
+      const parsed = tryParseJson(raw);
+      const result = packageJsonWorkspaceSchema.safeParse(parsed);
+      if (result.success && result.data.workspaces !== undefined) {
+        const rawPatterns = Array.isArray(result.data.workspaces)
+          ? result.data.workspaces
+          : result.data.workspaces.packages;
+        const patterns = nonEmptyTrimmedPatterns(rawPatterns);
+        if (patterns !== null) {
+          const kind = await detectPackageJsonWorkspaceKind(dir, result.data.packageManager);
+          return { kind, rootDir: dir, patterns, configPath: pkgJsonPath };
+        }
       }
     }
   }
@@ -224,33 +285,49 @@ async function readWorkspaceAtDir(dir: string): Promise<WorkspaceRoot | undefine
   for (const filename of ["deno.json", "deno.jsonc"]) {
     const configPath = path.join(dir, filename);
     if (await isFile(configPath)) {
-      const raw = await readFile(configPath, "utf8");
-      const parsed = parseJsonSafe(raw, configPath, filename.endsWith(".jsonc"));
-      const result = denoWorkspaceSchema.safeParse(parsed);
-      const patterns = result.success ? nonEmptyTrimmedPatterns(result.data.workspace) : null;
-      if (patterns !== null) {
-        return { kind: "deno", rootDir: dir, patterns, configPath };
+      const raw = await tryReadFile(configPath);
+      if (raw !== undefined) {
+        const parsed = tryParseJson(raw, filename.endsWith(".jsonc"));
+        const result = denoWorkspaceSchema.safeParse(parsed);
+        const patterns = result.success ? nonEmptyTrimmedPatterns(result.data.workspace) : null;
+        if (patterns !== null) {
+          return { kind: "deno", rootDir: dir, patterns, configPath };
+        }
       }
     }
   }
 
-  // 4. lerna.json
+  // 4. lerna.json (defaults to ["packages/*"] when packages is omitted)
   const lernaPath = path.join(dir, "lerna.json");
   if (await isFile(lernaPath)) {
-    const raw = await readFile(lernaPath, "utf8");
-    const parsed = parseJsonSafe(raw, lernaPath);
-    const result = lernaConfigSchema.safeParse(parsed);
-    const patterns = result.success ? nonEmptyTrimmedPatterns(result.data.packages) : null;
-    if (patterns !== null) {
-      return { kind: "lerna", rootDir: dir, patterns, configPath: lernaPath };
+    const raw = await tryReadFile(lernaPath);
+    if (raw !== undefined) {
+      const parsed = tryParseJson(raw);
+      const result = lernaConfigSchema.safeParse(parsed);
+      if (result.success) {
+        const patterns =
+          result.data.packages === undefined
+            ? ["packages/*"]
+            : nonEmptyTrimmedPatterns(result.data.packages);
+        if (patterns !== null) {
+          return { kind: "lerna", rootDir: dir, patterns, configPath: lernaPath };
+        }
+      }
     }
   }
 
   return undefined;
 }
 
-async function hasPackageManifest(dir: string, kind: WorkspaceKind): Promise<boolean> {
+async function hasPackageManifest(
+  dir: string,
+  kind: WorkspaceKind,
+  includeTsconfigOnly: boolean,
+): Promise<boolean> {
   if (await isFile(path.join(dir, "package.json"))) {
+    return true;
+  }
+  if (includeTsconfigOnly && (await isFile(path.join(dir, "tsconfig.json")))) {
     return true;
   }
   if (kind === "deno") {
@@ -263,7 +340,9 @@ async function hasPackageManifest(dir: string, kind: WorkspaceKind): Promise<boo
 
 export async function resolveWorkspacePackageDirs(
   workspace: WorkspaceRoot,
+  options?: ResolveWorkspacePackageDirsOptions,
 ): Promise<readonly string[]> {
+  const includeTsconfigOnly = options?.includeTsconfigOnly ?? false;
   const positive: string[] = [];
   const negative: string[] = [];
 
@@ -279,18 +358,28 @@ export async function resolveWorkspacePackageDirs(
     }
   }
 
-  const excludedDirs = new Set<string>();
+  const excludedRealDirs: string[] = [];
+  const excludedSet = new Set<string>();
   for (const pattern of negative) {
-    for await (const match of glob(pattern, { cwd: workspace.rootDir })) {
+    for await (const match of glob(pattern, {
+      cwd: workspace.rootDir,
+      exclude: GLOB_EXCLUDE_NODE_MODULES,
+    })) {
       const absDir = path.resolve(workspace.rootDir, match);
-      excludedDirs.add(absDir);
-      excludedDirs.add(await safeRealpath(absDir));
+      const realDir = await safeRealpath(absDir);
+      if (!excludedSet.has(realDir)) {
+        excludedSet.add(realDir);
+        excludedRealDirs.push(realDir);
+      }
     }
   }
 
   const matchedDirs = new Map<string, string>();
   for (const pattern of positive) {
-    for await (const match of glob(pattern, { cwd: workspace.rootDir })) {
+    for await (const match of glob(pattern, {
+      cwd: workspace.rootDir,
+      exclude: GLOB_EXCLUDE_NODE_MODULES,
+    })) {
       const absDir = path.resolve(workspace.rootDir, match);
       if (hasNodeModulesSegment(absDir)) {
         continue;
@@ -299,13 +388,16 @@ export async function resolveWorkspacePackageDirs(
         continue;
       }
       const realDir = await safeRealpath(absDir);
-      if (excludedDirs.has(absDir) || excludedDirs.has(realDir)) {
+      if (
+        excludedSet.has(realDir) ||
+        excludedRealDirs.some((excludedDir) => isPathInside(realDir, excludedDir))
+      ) {
         continue;
       }
       if (matchedDirs.has(realDir)) {
         continue;
       }
-      if (await hasPackageManifest(absDir, workspace.kind)) {
+      if (await hasPackageManifest(absDir, workspace.kind, includeTsconfigOnly)) {
         matchedDirs.set(realDir, absDir);
       }
     }
@@ -320,6 +412,7 @@ export async function findWorkspaceRoot(
   const normalized: FindWorkspaceRootOptions =
     typeof options === "string" ? { cwd: options } : (options ?? {});
   const verifyMembership = normalized.verifyMembership ?? true;
+  const includeTsconfigOnly = normalized.includeTsconfigOnly ?? false;
   const startDir = path.resolve(normalized.cwd ?? process.cwd());
   const realStartDir = await safeRealpath(startDir);
 
@@ -336,7 +429,7 @@ export async function findWorkspaceRoot(
         return candidate;
       }
 
-      const memberDirs = await resolveWorkspacePackageDirs(candidate);
+      const memberDirs = await resolveWorkspacePackageDirs(candidate, { includeTsconfigOnly });
       for (const memberDir of memberDirs) {
         const realMember = await safeRealpath(memberDir);
         if (isPathInside(realStartDir, realMember)) {

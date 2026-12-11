@@ -152,4 +152,57 @@ describe("findWorkspaceRoot & resolveWorkspacePackageDirs", () => {
     const dirs = await resolveWorkspacePackageDirs(ws!);
     expect(dirs).toEqual([pkgA, pkgB]);
   });
+
+  it("ignores malformed ancestor configs instead of throwing", async () => {
+    const outer = await makeTempDir("rw-malformed-");
+    await writeFile(path.join(outer, "package.json"), "{ broken json");
+    const standalone = path.join(outer, "solo");
+    await mkdir(standalone, { recursive: true });
+    await writeFile(path.join(standalone, "package.json"), JSON.stringify({ name: "solo" }));
+
+    expect(await findWorkspaceRoot(standalone)).toBeUndefined();
+  });
+
+  it("supports includeTsconfigOnly, lerna default packages, nested exclusions, and jsonc string commas", async () => {
+    const root = await makeTempDir("rw-extra-");
+    await writeFile(path.join(root, "lerna.json"), JSON.stringify({ version: "1.0.0" }));
+    const tsOnly = path.join(root, "packages", "tsonly");
+    await mkdir(tsOnly, { recursive: true });
+    await writeFile(path.join(tsOnly, "tsconfig.json"), JSON.stringify({ compilerOptions: {} }));
+
+    const lernaWs = await findWorkspaceRoot({ cwd: tsOnly, includeTsconfigOnly: true });
+    expect(lernaWs?.kind).toBe("lerna");
+    expect(await resolveWorkspacePackageDirs(lernaWs!)).toEqual([]);
+    expect(await resolveWorkspacePackageDirs(lernaWs!, { includeTsconfigOnly: true })).toEqual([
+      tsOnly,
+    ]);
+
+    const nestedRoot = await makeTempDir("rw-nested-exclude-");
+    await writeFile(
+      path.join(nestedRoot, "pnpm-workspace.yml"),
+      `packages:\n  - "packages/**"\n  - "!packages/ignored"\n`,
+    );
+    const keepPkg = path.join(nestedRoot, "packages", "keep");
+    const ignoredChild = path.join(nestedRoot, "packages", "ignored", "child");
+    await mkdir(keepPkg, { recursive: true });
+    await mkdir(ignoredChild, { recursive: true });
+    await writeFile(path.join(keepPkg, "package.json"), JSON.stringify({ name: "keep" }));
+    await writeFile(path.join(ignoredChild, "package.json"), JSON.stringify({ name: "child" }));
+
+    const ws = await findWorkspaceRoot(nestedRoot);
+    expect(ws?.kind).toBe("pnpm");
+    expect(await resolveWorkspacePackageDirs(ws!)).toEqual([keepPkg]);
+
+    const denoRoot = await makeTempDir("rw-jsonc-str-");
+    await writeFile(
+      path.join(denoRoot, "deno.jsonc"),
+      `{\n  "note": "keep,]",\n  "workspace": ["libs/*",],\n}\n`,
+    );
+    const denoLib = path.join(denoRoot, "libs", "one");
+    await mkdir(denoLib, { recursive: true });
+    await writeFile(path.join(denoLib, "deno.json"), JSON.stringify({ name: "one" }));
+
+    const denoWs = await findWorkspaceRoot(denoLib);
+    expect(denoWs?.kind).toBe("deno");
+  });
 });

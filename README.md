@@ -4,7 +4,7 @@ Extract TypeScript declaration signatures (`.d.ts`) or syntax-level skeletons fr
 
 ## Packages
 
-- `packages/root-workspace` (`@org/root-workspace`): multi-PM workspace root discovery (`findWorkspaceRoot`, `resolveWorkspacePackageDirs`)
+- `packages/find-workspace-root` (`@org/find-workspace-root`): multi-PM workspace root discovery (`findWorkspaceRoot`, `resolveWorkspacePackageDirs`)
 - `packages/core` (`@org/core`): `discoverPackages`, `collectUsage`, `extractSignatures`, `transformDeclaration`, `transformSkeleton`, `renderSignatures`
 - `apps/cli` (`@org/cli`): `signatures` CLI
 
@@ -39,7 +39,7 @@ vp run cli -- --strip-internal --comments none
 ### CLI Options
 
 - `[TARGETS...]`, `--pkg <name-or-path>`: filter by package name or directory (repeatable or comma-separated)
-- `--cwd <dir>`: workspace or package directory (default: `process.cwd()`)
+- `--cwd <dir>`: starting directory (default: `process.cwd()`); when inside a workspace member, the workspace root is discovered upward automatically (pass `.` as a target to extract only the current package)
 - `--scope <all|public|used>` / `--public`: extract all files, bundled public entry points, or only APIs used by workspace consumers (default: `all`)
 - `--used-by <name-or-path>`: filter `--scope used` consumers (repeatable or comma-separated; implies `--scope used`)
 - `--emit <dts|skeleton>`: compiler `.d.ts` emission (`dts`, default) or fast syntax-level body stripping (`skeleton`, requires `--scope all`)

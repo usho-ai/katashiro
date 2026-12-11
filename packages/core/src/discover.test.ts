@@ -173,4 +173,34 @@ describe("discoverPackages", () => {
     const packages = await discoverPackages({ cwd: root });
     expect(packages[0]?.entryPoints.map((e) => e.relativeSourcePath)).toEqual(["src/index.ts"]);
   });
+
+  it("discovers tsconfig-only workspace members and prioritizes cwd-relative target matches", async () => {
+    const root = await makeTempDir("sig-discover-tsonly-");
+    await writeFile(
+      path.join(root, "pnpm-workspace.yaml"),
+      `packages:\n  - "core"\n  - "packages/*"\n`,
+    );
+
+    const rootCore = path.join(root, "core");
+    const nestedCore = path.join(root, "packages", "core");
+    const tsOnly = path.join(root, "packages", "tsonly");
+    await mkdir(path.join(rootCore, "src"), { recursive: true });
+    await mkdir(path.join(nestedCore, "src"), { recursive: true });
+    await mkdir(path.join(tsOnly, "src"), { recursive: true });
+
+    await writeFile(path.join(rootCore, "package.json"), JSON.stringify({ name: "@w/root-core" }));
+    await writeFile(
+      path.join(nestedCore, "package.json"),
+      JSON.stringify({ name: "@w/nested-core" }),
+    );
+    await writeFile(path.join(tsOnly, "tsconfig.json"), JSON.stringify({ compilerOptions: {} }));
+    await writeFile(path.join(tsOnly, "src", "index.ts"), "export const x = 1;\n");
+
+    const all = await discoverPackages({ cwd: root });
+    expect(all.map((p) => p.relativeDir)).toEqual(["core", "packages/core", "packages/tsonly"]);
+
+    // From packages/core, targeting "." matches packages/core; from packages/, targeting "core" matches packages/core over root "core"
+    const fromNested = await discoverPackages({ cwd: nestedCore, targets: ["."] });
+    expect(fromNested.map((p) => p.name)).toEqual(["@w/nested-core"]);
+  });
 });

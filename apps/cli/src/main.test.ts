@@ -192,4 +192,38 @@ describe("signatures CLI", () => {
       expect(result.exitCode).toBe(2);
     }
   });
+
+  it("uses process.cwd() rather than INIT_CWD when --cwd is omitted", async () => {
+    const otherRoot = await makeFixtureRepo();
+    const standalone = await mkdtemp(path.join(os.tmpdir(), "sig-cli-standalone-"));
+    tempDirs.push(standalone);
+    await mkdir(path.join(standalone, "src"), { recursive: true });
+    await writeFile(path.join(standalone, "package.json"), JSON.stringify({ name: "solo-app" }));
+    await writeFile(
+      path.join(standalone, "src", "index.ts"),
+      `export function onlyInStandalone(): number { return 7; }\n`,
+    );
+
+    const prevCwd = process.cwd();
+    const prevInitCwd = process.env.INIT_CWD;
+    try {
+      process.chdir(standalone);
+      process.env.INIT_CWD = otherRoot;
+      const result = await runTestCommand(main, ["--emit", "skeleton"]);
+      expect(result.exitCode).toBe(0);
+      const textOutput = result.events
+        .filter((e) => e.type === "output" && e.kind === "text")
+        .map((e) => (e.type === "output" && e.kind === "text" ? e.text : ""))
+        .join("");
+      expect(textOutput).toContain("onlyInStandalone");
+      expect(textOutput).not.toContain("secretHelper");
+    } finally {
+      process.chdir(prevCwd);
+      if (prevInitCwd === undefined) {
+        delete process.env.INIT_CWD;
+      } else {
+        process.env.INIT_CWD = prevInitCwd;
+      }
+    }
+  });
 });

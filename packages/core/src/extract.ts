@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { findWorkspaceRoot } from "@org/root-workspace";
+import { findWorkspaceRoot } from "@org/find-workspace-root";
 import { parseSync } from "oxc-parser";
 import { rolldown } from "rolldown";
 import { dts } from "rolldown-plugin-dts";
@@ -756,7 +756,9 @@ async function extractPackage(
 
 export async function extractSignatures(options: ExtractOptions): Promise<ExtractionResult> {
   const requestedCwd = path.resolve(options.cwd);
-  const workspaceRoot = (await findWorkspaceRoot({ cwd: requestedCwd }))?.rootDir ?? requestedCwd;
+  const workspaceRoot =
+    (await findWorkspaceRoot({ cwd: requestedCwd, includeTsconfigOnly: true }))?.rootDir ??
+    requestedCwd;
   const emit = options.emit ?? "dts";
 
   if (emit === "skeleton") {

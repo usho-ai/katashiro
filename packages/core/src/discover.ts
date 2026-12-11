@@ -1,7 +1,7 @@
 import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { findWorkspaceRoot, resolveWorkspacePackageDirs } from "@org/root-workspace";
+import { findWorkspaceRoot, resolveWorkspacePackageDirs } from "@org/find-workspace-root";
 import { z } from "zod";
 
 import type { DiscoveredEntryPoint, DiscoveredPackage, DiscoverOptions } from "./types.ts";
@@ -284,31 +284,36 @@ function normalizeTargetPath(target: string): string {
   return posix.replace(/^\.\//, "");
 }
 
-function matchesTarget(
+function findMatchingPackage(
   cwd: string,
   baseDir: string,
-  pkg: DiscoveredPackage,
+  discovered: readonly DiscoveredPackage[],
   target: string,
-): boolean {
-  if (pkg.name === target) {
-    return true;
+): DiscoveredPackage | undefined {
+  const byName = discovered.find((pkg) => pkg.name === target);
+  if (byName !== undefined) {
+    return byName;
   }
+
+  const cwdResolved = path.resolve(cwd, target);
+  const byCwdPath = discovered.find((pkg) => pkg.dir === cwdResolved);
+  if (byCwdPath !== undefined) {
+    return byCwdPath;
+  }
+
   const normalizedTarget = normalizeTargetPath(target);
-  if (pkg.relativeDir === normalizedTarget) {
-    return true;
-  }
-  if (path.resolve(cwd, target) === pkg.dir) {
-    return true;
-  }
-  return path.resolve(baseDir, target) === pkg.dir;
+  const baseResolved = path.resolve(baseDir, target);
+  return discovered.find((pkg) => pkg.relativeDir === normalizedTarget || pkg.dir === baseResolved);
 }
 
 export async function discoverPackages(options: DiscoverOptions): Promise<DiscoveredPackage[]> {
   const cwd = path.resolve(options.cwd);
-  const workspace = await findWorkspaceRoot({ cwd });
+  const workspace = await findWorkspaceRoot({ cwd, includeTsconfigOnly: true });
   const baseDir = workspace !== undefined ? workspace.rootDir : cwd;
   const packageDirs =
-    workspace !== undefined ? await resolveWorkspacePackageDirs(workspace) : [cwd];
+    workspace !== undefined
+      ? await resolveWorkspacePackageDirs(workspace, { includeTsconfigOnly: true })
+      : [cwd];
 
   const discovered = await Promise.all(packageDirs.map((dir) => inspectPackage(baseDir, dir)));
   discovered.sort((a, b) => compareCodeUnits(a.relativeDir, b.relativeDir));
@@ -323,7 +328,7 @@ export async function discoverPackages(options: DiscoverOptions): Promise<Discov
   const missing: string[] = [];
 
   for (const target of targets) {
-    const match = discovered.find((pkg) => matchesTarget(cwd, baseDir, pkg, target));
+    const match = findMatchingPackage(cwd, baseDir, discovered, target);
     if (!match) {
       missing.push(target);
       continue;

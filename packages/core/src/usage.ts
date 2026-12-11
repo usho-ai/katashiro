@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { findWorkspaceRoot } from "@org/root-workspace";
+import { findWorkspaceRoot } from "@org/find-workspace-root";
 import { parseSync } from "oxc-parser";
 
 import { discoverPackages } from "./discover.ts";
@@ -146,7 +146,8 @@ function resolveWorkspaceSpecifier(
 
 export async function collectUsage(options: CollectUsageOptions): Promise<UsageCollectionResult> {
   const cwd = path.resolve(options.cwd);
-  const workspaceRoot = (await findWorkspaceRoot({ cwd }))?.rootDir ?? cwd;
+  const workspaceRoot =
+    (await findWorkspaceRoot({ cwd, includeTsconfigOnly: true }))?.rootDir ?? cwd;
   const allPackages = await discoverPackages({ cwd });
 
   const targetPackages =
