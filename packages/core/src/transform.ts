@@ -22,8 +22,8 @@ function shouldRemoveComment(
   comments: CommentMode,
   clean: boolean,
 ): boolean {
-  if (clean && type === "Line" && TRIPLE_SLASH_REFERENCE_RE.test(raw)) {
-    return true;
+  if (type === "Line" && TRIPLE_SLASH_REFERENCE_RE.test(raw)) {
+    return clean;
   }
 
   switch (comments) {

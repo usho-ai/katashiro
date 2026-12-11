@@ -111,40 +111,52 @@ export const main = defineCommand({
       logger.warn(warning);
     }
 
+    const emittedAnyFile = result.packages.some((pkg) => pkg.files.length > 0);
+    if (result.packages.length > 0 && !emittedAnyFile && result.warnings.length > 0) {
+      logger.error("No declarations were extracted due to compiler or configuration errors");
+      return 1;
+    }
+
     const rendered = renderSignatures(result, {
       format: args.format,
       layout,
     });
 
-    switch (rendered.kind) {
-      case "single": {
-        if (outPath !== undefined) {
-          const absOut = path.resolve(outPath);
-          await mkdir(path.dirname(absOut), { recursive: true });
-          const text = rendered.content.length > 0 ? `${rendered.content}\n` : "";
-          await writeFile(absOut, text, "utf8");
-        } else if (rendered.content.length > 0) {
-          output.println(rendered.content);
+    try {
+      switch (rendered.kind) {
+        case "single": {
+          if (outPath !== undefined) {
+            const absOut = path.resolve(outPath);
+            await mkdir(path.dirname(absOut), { recursive: true });
+            const text = rendered.content.length > 0 ? `${rendered.content}\n` : "";
+            await writeFile(absOut, text, "utf8");
+          } else if (rendered.content.length > 0) {
+            output.println(rendered.content);
+          }
+          return 0;
         }
-        return 0;
-      }
-      case "split": {
-        if (outPath === undefined) {
-          logger.error("--layout split (or --split) requires --out <dir>");
-          return 2;
+        case "split": {
+          if (outPath === undefined) {
+            logger.error("--layout split (or --split) requires --out <dir>");
+            return 2;
+          }
+          const absDir = path.resolve(outPath);
+          await mkdir(absDir, { recursive: true });
+          for (const file of rendered.files) {
+            const text = file.content.length > 0 ? `${file.content}\n` : "";
+            await writeFile(path.join(absDir, file.filename), text, "utf8");
+          }
+          return 0;
         }
-        const absDir = path.resolve(outPath);
-        await mkdir(absDir, { recursive: true });
-        for (const file of rendered.files) {
-          const text = file.content.length > 0 ? `${file.content}\n` : "";
-          await writeFile(path.join(absDir, file.filename), text, "utf8");
+        default: {
+          const _exhaustive: never = rendered;
+          return _exhaustive;
         }
-        return 0;
       }
-      default: {
-        const _exhaustive: never = rendered;
-        return _exhaustive;
-      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error(message);
+      return 1;
     }
   },
 });

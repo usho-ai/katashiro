@@ -1,4 +1,4 @@
-import { access, glob, readFile, stat } from "node:fs/promises";
+import { access, glob, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { parse as parseYaml } from "yaml";
@@ -33,8 +33,20 @@ const BUILT_EXTENSIONS = [".d.ts", ".d.mts", ".d.cts", ".js", ".mjs", ".cjs"] as
 const BUILD_DIR_PREFIXES = ["dist/", "build/", "lib/", "out/"] as const;
 const CONDITION_PRIORITY = ["types", "import", "node", "default", "require"] as const;
 
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function toPosixPath(filePath: string): string {
   return filePath.split(path.sep).join("/");
+}
+
+function hasNodeModulesSegment(filePath: string): boolean {
+  return filePath.split(path.sep).includes("node_modules");
+}
+
+function isDeclarationPath(filePath: string): boolean {
+  return filePath.endsWith(".d.ts") || filePath.endsWith(".d.mts") || filePath.endsWith(".d.cts");
 }
 
 async function pathExists(filePath: string): Promise<boolean> {
@@ -70,7 +82,13 @@ async function readPackageJson(dir: string): Promise<ParsedPackageJson | null> {
     return null;
   }
   const raw = await readFile(pkgPath, "utf8");
-  const parsed: unknown = JSON.parse(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to parse ${pkgPath}: ${detail}`);
+  }
   const result = packageJsonSchema.safeParse(parsed);
   if (!result.success) {
     return null;
@@ -121,32 +139,50 @@ async function expandWorkspacePatterns(
     }
   }
 
-  const excludedDirs = new Set<string>();
+  const excludedRealDirs = new Set<string>();
   for (const pattern of negative) {
     for await (const match of glob(pattern, { cwd })) {
-      excludedDirs.add(path.resolve(cwd, match));
+      const absDir = path.resolve(cwd, match);
+      excludedRealDirs.add(absDir);
+      try {
+        excludedRealDirs.add(await realpath(absDir));
+      } catch {
+        // Ignore non-existent paths during exclusion resolution.
+      }
     }
   }
 
-  const matchedDirs = new Set<string>();
+  const matchedDirs = new Map<string, string>();
   for (const pattern of positive) {
     for await (const match of glob(pattern, { cwd })) {
       const absDir = path.resolve(cwd, match);
-      if (excludedDirs.has(absDir)) {
+      if (hasNodeModulesSegment(absDir)) {
         continue;
       }
       if (!(await isDirectory(absDir))) {
         continue;
       }
+      let realDir = absDir;
+      try {
+        realDir = await realpath(absDir);
+      } catch {
+        // Keep unresolved path if realpath fails.
+      }
+      if (excludedRealDirs.has(absDir) || excludedRealDirs.has(realDir)) {
+        continue;
+      }
+      if (matchedDirs.has(realDir)) {
+        continue;
+      }
       const hasPkg = await isFile(path.join(absDir, "package.json"));
       const hasTsconfig = await isFile(path.join(absDir, "tsconfig.json"));
       if (hasPkg || hasTsconfig) {
-        matchedDirs.add(absDir);
+        matchedDirs.set(realDir, absDir);
       }
     }
   }
 
-  return [...matchedDirs].sort((a, b) => a.localeCompare(b));
+  return [...matchedDirs.values()].sort(compareCodeUnits);
 }
 
 function isTypeScriptSourcePath(filePath: string): boolean {
@@ -204,7 +240,7 @@ async function resolveTargetToSourceFile(pkgDir: string, target: string): Promis
     }
   }
 
-  if (await isFile(directAbs)) {
+  if (isDeclarationPath(directAbs) && (await isFile(directAbs))) {
     return directAbs;
   }
 
@@ -218,6 +254,15 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function pickConditionTarget(value: unknown): string | null {
   if (typeof value === "string") {
     return value;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const resolved = pickConditionTarget(item);
+      if (resolved !== null) {
+        return resolved;
+      }
+    }
+    return null;
   }
   if (!isPlainRecord(value)) {
     return null;
@@ -372,7 +417,7 @@ export async function discoverPackages(options: DiscoverOptions): Promise<Discov
   const packageDirs = patterns !== null ? await expandWorkspacePatterns(cwd, patterns) : [cwd];
 
   const discovered = await Promise.all(packageDirs.map((dir) => inspectPackage(cwd, dir)));
-  discovered.sort((a, b) => a.relativeDir.localeCompare(b.relativeDir));
+  discovered.sort((a, b) => compareCodeUnits(a.relativeDir, b.relativeDir));
 
   const targets = options.targets?.filter((t) => t.trim().length > 0) ?? [];
   if (targets.length === 0) {

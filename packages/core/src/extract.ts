@@ -34,11 +34,43 @@ const TS_SOURCE_RE = /\.(?:[cm]?ts|tsx)$/i;
 const TEST_SOURCE_RE = /\.(?:test|spec)\.(?:[cm]?ts|tsx)$/i;
 const IGNORED_DIRS = new Set(["node_modules", "dist", "build", "coverage", ".git"]);
 
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function toPosixPath(filePath: string): string {
   return filePath.split(path.sep).join("/");
 }
 
-async function isExecutableFile(filePath: string): Promise<boolean> {
+function isPathInside(filePath: string, parentDir: string): boolean {
+  const rel = path.relative(parentDir, filePath);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function hasNodeModulesSegment(filePath: string): boolean {
+  return filePath.split(path.sep).includes("node_modules");
+}
+
+function commonAncestorDir(dirs: readonly string[]): string {
+  const [first, ...rest] = dirs;
+  if (first === undefined) {
+    return path.sep;
+  }
+  let current = path.resolve(first);
+  for (const rawDir of rest) {
+    const target = path.resolve(rawDir);
+    while (!isPathInside(target, current)) {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return current;
+      }
+      current = parent;
+    }
+  }
+  return current;
+}
+
+async function isRegularFile(filePath: string): Promise<boolean> {
   try {
     const info = await stat(filePath);
     return info.isFile();
@@ -48,11 +80,13 @@ async function isExecutableFile(filePath: string): Promise<boolean> {
 }
 
 async function findCompilerWalkingUp(startDir: string): Promise<string | null> {
+  const binNames =
+    process.platform === "win32" ? ["tsgo.cmd", "tsc.cmd", "tsgo", "tsc"] : ["tsgo", "tsc"];
   let current = path.resolve(startDir);
   while (true) {
-    for (const binName of ["tsgo", "tsc"]) {
+    for (const binName of binNames) {
       const candidate = path.join(current, "node_modules", ".bin", binName);
-      if (await isExecutableFile(candidate)) {
+      if (await isRegularFile(candidate)) {
         return candidate;
       }
     }
@@ -124,6 +158,27 @@ async function runCompiler(
   }
 }
 
+function appendCompilerWarning(
+  warnings: string[],
+  packageName: string,
+  runResult: TscRunResult,
+  emittedCount: number,
+): void {
+  if (runResult.exitCode === 0) {
+    return;
+  }
+  if (emittedCount > 0) {
+    warnings.push(
+      `${packageName}: compiler exited with code ${runResult.exitCode}; extracted declarations with diagnostics`,
+    );
+    return;
+  }
+  const detail = (runResult.stderr || runResult.stdout).trim().split("\n").slice(0, 3).join(" ");
+  warnings.push(
+    `${packageName}: compiler exited with code ${runResult.exitCode} and emitted no declarations${detail ? ` (${detail})` : ""}`,
+  );
+}
+
 async function collectFilesRecursive(
   dir: string,
   predicate: (filePath: string) => boolean,
@@ -147,11 +202,14 @@ async function collectFilesRecursive(
     }
   }
 
-  return results.sort((a, b) => a.localeCompare(b));
+  return results.sort(compareCodeUnits);
 }
 
 function sourcePathToDtsRelative(sourcePath: string, rootDir: string): string {
   const rel = path.relative(rootDir, sourcePath);
+  if (DTS_EXT_RE.test(rel)) {
+    return rel;
+  }
   if (rel.endsWith(".mts")) {
     return `${rel.slice(0, -4)}.d.mts`;
   }
@@ -179,7 +237,7 @@ async function fileExists(filePath: string): Promise<boolean> {
 function isExternalDtsSpecifier(
   specifier: string,
   importer: string | undefined,
-  outDirs: readonly string[],
+  internalDirs: readonly string[],
 ): boolean {
   if (importer === undefined) {
     return false;
@@ -188,20 +246,25 @@ function isExternalDtsSpecifier(
     return false;
   }
   if (path.isAbsolute(specifier)) {
-    return !outDirs.some((dir) => specifier.startsWith(dir));
+    return !internalDirs.some((dir) => isPathInside(specifier, dir));
   }
   return true;
 }
 
-async function bundleEntryDts(entryDtsPath: string, outDir: string, cwd: string): Promise<string> {
-  const realOutDir = await realpath(outDir);
-  const outDirs = realOutDir === outDir ? [outDir] : [outDir, realOutDir];
+async function bundleEntryDts(
+  entryDtsPath: string,
+  internalRootDir: string,
+  cwd: string,
+): Promise<string> {
+  const realRootDir = await realpath(internalRootDir);
+  const internalDirs =
+    realRootDir === internalRootDir ? [internalRootDir] : [internalRootDir, realRootDir];
 
   const bundle = await rolldown({
     input: entryDtsPath,
     cwd,
     logLevel: "silent",
-    external: (id, importer) => isExternalDtsSpecifier(id, importer, outDirs),
+    external: (id, importer) => isExternalDtsSpecifier(id, importer, internalDirs),
     plugins: [
       dts({
         dtsOnly: true,
@@ -227,6 +290,47 @@ async function bundleEntryDts(entryDtsPath: string, outDir: string, cwd: string)
   }
 }
 
+async function resolveProgramRootDir(
+  compiler: string,
+  tsconfigPath: string,
+  pkgDir: string,
+  workspaceRoot: string,
+): Promise<string> {
+  const listResult = await runCompiler(
+    compiler,
+    [
+      "-p",
+      tsconfigPath,
+      "--listFilesOnly",
+      "--noEmit",
+      "true",
+      "--composite",
+      "false",
+      "--incremental",
+      "false",
+    ],
+    pkgDir,
+  );
+
+  const sourceDirs: string[] = [pkgDir];
+  for (const rawLine of listResult.stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !path.isAbsolute(line)) {
+      continue;
+    }
+    if (DTS_EXT_RE.test(line) || hasNodeModulesSegment(line)) {
+      continue;
+    }
+    sourceDirs.push(path.dirname(line));
+  }
+
+  if (sourceDirs.length === 1 && listResult.exitCode !== 0) {
+    return commonAncestorDir([pkgDir, workspaceRoot]);
+  }
+
+  return commonAncestorDir(sourceDirs);
+}
+
 interface EmitResult {
   readonly outDir: string;
   readonly rootDir: string;
@@ -246,63 +350,41 @@ async function emitPackageDeclarations(
 
   if (pkg.tsconfigPath !== null) {
     const tsconfigPath = pkg.tsconfigPath;
-    const buildArgs = (rootDir: string): string[] => [
-      "-p",
-      tsconfigPath,
-      "--noEmit",
-      "false",
-      "--declaration",
-      "true",
-      "--emitDeclarationOnly",
-      "true",
-      "--declarationMap",
-      "false",
-      "--sourceMap",
-      "false",
-      "--composite",
-      "false",
-      "--incremental",
-      "false",
-      "--noEmitOnError",
-      "false",
-      "--stripInternal",
-      stripInternal ? "true" : "false",
-      "--outDir",
-      outDir,
-      "--rootDir",
-      rootDir,
-    ];
+    const rootDir = await resolveProgramRootDir(compiler, tsconfigPath, pkg.dir, workspaceRoot);
 
-    let rootDir = pkg.dir;
-    let runResult = await runCompiler(compiler, buildArgs(rootDir), pkg.dir);
-    let dtsFiles = await collectFilesRecursive(outDir, (filePath) => DTS_EXT_RE.test(filePath));
+    const runResult = await runCompiler(
+      compiler,
+      [
+        "-p",
+        tsconfigPath,
+        "--noEmit",
+        "false",
+        "--declaration",
+        "true",
+        "--emitDeclarationOnly",
+        "true",
+        "--declarationMap",
+        "false",
+        "--sourceMap",
+        "false",
+        "--composite",
+        "false",
+        "--incremental",
+        "false",
+        "--noEmitOnError",
+        "false",
+        "--stripInternal",
+        stripInternal ? "true" : "false",
+        "--outDir",
+        outDir,
+        "--rootDir",
+        rootDir,
+      ],
+      pkg.dir,
+    );
 
-    if (
-      dtsFiles.length === 0 &&
-      (runResult.stdout.includes("TS6059") || runResult.stderr.includes("TS6059")) &&
-      workspaceRoot !== pkg.dir
-    ) {
-      rootDir = workspaceRoot;
-      runResult = await runCompiler(compiler, buildArgs(rootDir), pkg.dir);
-      dtsFiles = await collectFilesRecursive(outDir, (filePath) => DTS_EXT_RE.test(filePath));
-    }
-
-    if (runResult.exitCode !== 0) {
-      if (dtsFiles.length > 0) {
-        warnings.push(
-          `${pkg.name}: compiler exited with code ${runResult.exitCode}; extracted declarations with diagnostics`,
-        );
-      } else {
-        const detail = (runResult.stderr || runResult.stdout)
-          .trim()
-          .split("\n")
-          .slice(0, 3)
-          .join(" ");
-        warnings.push(
-          `${pkg.name}: compiler exited with code ${runResult.exitCode} and emitted no declarations${detail ? ` (${detail})` : ""}`,
-        );
-      }
-    }
+    const dtsFiles = await collectFilesRecursive(outDir, (filePath) => DTS_EXT_RE.test(filePath));
+    appendCompilerWarning(warnings, pkg.name, runResult, dtsFiles.length);
 
     return { outDir, rootDir, dtsFiles, warnings };
   }
@@ -346,23 +428,7 @@ async function emitPackageDeclarations(
 
   const runResult = await runCompiler(compiler, ["-p", tmpTsconfigPath], pkg.dir);
   const dtsFiles = await collectFilesRecursive(outDir, (filePath) => DTS_EXT_RE.test(filePath));
-
-  if (runResult.exitCode !== 0) {
-    if (dtsFiles.length > 0) {
-      warnings.push(
-        `${pkg.name}: compiler exited with code ${runResult.exitCode}; extracted declarations with diagnostics`,
-      );
-    } else {
-      const detail = (runResult.stderr || runResult.stdout)
-        .trim()
-        .split("\n")
-        .slice(0, 3)
-        .join(" ");
-      warnings.push(
-        `${pkg.name}: compiler exited with code ${runResult.exitCode} and emitted no declarations${detail ? ` (${detail})` : ""}`,
-      );
-    }
-  }
+  appendCompilerWarning(warnings, pkg.name, runResult, dtsFiles.length);
 
   return { outDir, rootDir: pkg.dir, dtsFiles, warnings };
 }
@@ -377,13 +443,14 @@ async function extractPackage(
   const warnings: string[] = [];
 
   try {
-    const emitted = await emitPackageDeclarations(
-      pkg,
-      workspaceRoot,
-      tmpDir,
-      compiler,
-      options.stripInternal,
-    );
+    const allPrebuiltDtsEntries =
+      options.scope === "public" &&
+      pkg.entryPoints.length > 0 &&
+      pkg.entryPoints.every((entry) => DTS_EXT_RE.test(entry.sourcePath));
+
+    const emitted = allPrebuiltDtsEntries
+      ? { outDir: tmpDir, rootDir: pkg.dir, dtsFiles: [], warnings: [] }
+      : await emitPackageDeclarations(pkg, workspaceRoot, tmpDir, compiler, options.stripInternal);
     warnings.push(...emitted.warnings);
 
     const files: ExtractedFile[] = [];
@@ -394,9 +461,11 @@ async function extractPackage(
           continue;
         }
         const relFromRoot = path.relative(emitted.outDir, dtsPath);
-        const mappedWorkspacePath = toPosixPath(
-          path.relative(workspaceRoot, path.join(emitted.rootDir, relFromRoot)),
-        );
+        const originalPath = path.join(emitted.rootDir, relFromRoot);
+        if (!isPathInside(originalPath, pkg.dir)) {
+          continue;
+        }
+        const mappedWorkspacePath = toPosixPath(path.relative(workspaceRoot, originalPath));
         const raw = await readFile(dtsPath, "utf8");
         const content = transformDeclaration(raw, {
           comments: options.comments,
@@ -413,6 +482,19 @@ async function extractPackage(
       }
 
       for (const entry of pkg.entryPoints) {
+        if (DTS_EXT_RE.test(entry.sourcePath)) {
+          const bundled = await bundleEntryDts(entry.sourcePath, pkg.dir, pkg.dir);
+          const content = transformDeclaration(bundled, {
+            comments: options.comments,
+            clean: options.clean,
+          });
+          files.push({
+            relativePath: entry.relativeSourcePath,
+            content,
+          });
+          continue;
+        }
+
         const relDts = sourcePathToDtsRelative(entry.sourcePath, emitted.rootDir);
         const emittedEntryDts = path.join(emitted.outDir, relDts);
 
@@ -438,7 +520,7 @@ async function extractPackage(
       }
     }
 
-    files.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+    files.sort((a, b) => compareCodeUnits(a.relativePath, b.relativePath));
 
     return {
       packageName: pkg.name,

@@ -56,9 +56,13 @@ describe("transformDeclaration", () => {
   });
 
   it("preserves directives and export {} when clean is false", () => {
-    const out = transformDeclaration(sample, { comments: "all", clean: false });
-    expect(out).toContain(`/// <reference types="node" />`);
-    expect(out).toContain("export {};");
+    const outAll = transformDeclaration(sample, { comments: "all", clean: false });
+    expect(outAll).toContain(`/// <reference types="node" />`);
+    expect(outAll).toContain("export {};");
+
+    const outJsdoc = transformDeclaration(sample, { comments: "jsdoc", clean: false });
+    expect(outJsdoc).toContain(`/// <reference types="node" />`);
+    expect(outJsdoc).toContain("export {};");
   });
 
   it("handles Unicode and emoji characters without corrupting offsets", () => {

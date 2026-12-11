@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -135,5 +135,42 @@ describe("discoverPackages", () => {
     await expect(discoverPackages({ cwd: root, targets: ["does-not-exist"] })).rejects.toThrow(
       /Target package\(s\) not found: does-not-exist/,
     );
+  });
+
+  it("ignores node_modules and deduplicates symlinks with recursive globs", async () => {
+    const root = await makeTempDir("sig-discover-recursive-");
+    await writeFile(path.join(root, "pnpm-workspace.yaml"), `packages:\n  - "packages/**"\n`);
+
+    const pkgADir = path.join(root, "packages", "a");
+    const pkgBDir = path.join(root, "packages", "b");
+    const depDir = path.join(pkgBDir, "node_modules", "dep");
+    await mkdir(path.join(pkgADir, "node_modules", "@demo"), { recursive: true });
+    await mkdir(depDir, { recursive: true });
+
+    await writeFile(path.join(pkgADir, "package.json"), JSON.stringify({ name: "@demo/a" }));
+    await writeFile(path.join(pkgBDir, "package.json"), JSON.stringify({ name: "@demo/b" }));
+    await writeFile(path.join(depDir, "package.json"), JSON.stringify({ name: "dep" }));
+    await symlink(pkgBDir, path.join(pkgADir, "node_modules", "@demo", "b"), "dir");
+
+    const packages = await discoverPackages({ cwd: root });
+    expect(packages.map((p) => p.name)).toEqual(["@demo/a", "@demo/b"]);
+  });
+
+  it("supports array fallback targets in exports", async () => {
+    const root = await makeTempDir("sig-discover-array-exports-");
+    await mkdir(path.join(root, "src"), { recursive: true });
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        name: "array-exports",
+        exports: {
+          ".": ["./dist/index.js", "./fallback.js"],
+        },
+      }),
+    );
+    await writeFile(path.join(root, "src", "index.ts"), "export const ok = true;\n");
+
+    const packages = await discoverPackages({ cwd: root });
+    expect(packages[0]?.entryPoints.map((e) => e.relativeSourcePath)).toEqual(["src/index.ts"]);
   });
 });

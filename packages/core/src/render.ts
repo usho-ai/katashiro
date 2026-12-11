@@ -41,19 +41,45 @@ function renderPackageText(pkg: PackageExtractionResult): string {
     .join("\n\n");
 }
 
+function markdownFenceFor(content: string): string {
+  let maxRun = 0;
+  let current = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    if (content[i] === "`") {
+      current += 1;
+      if (current > maxRun) {
+        maxRun = current;
+      }
+    } else {
+      current = 0;
+    }
+  }
+  return "`".repeat(Math.max(3, maxRun + 1));
+}
+
 function renderPackageMarkdown(pkg: PackageExtractionResult): string {
   const sections: string[] = [`# ${pkg.packageName}`];
   for (const file of pkg.files) {
-    sections.push(`## \`${file.relativePath}\`\n\n\`\`\`ts\n${file.content}\n\`\`\``);
+    const fence = markdownFenceFor(file.content);
+    sections.push(`## \`${file.relativePath}\`\n\n${fence}ts\n${file.content}\n${fence}`);
   }
   return sections.join("\n\n");
+}
+
+function serializePackageForJson(pkg: PackageExtractionResult) {
+  return {
+    packageName: pkg.packageName,
+    relativeDir: pkg.relativeDir,
+    files: pkg.files,
+    warnings: pkg.warnings,
+  };
 }
 
 function renderPackageJson(pkg: PackageExtractionResult, scope: ExtractionResult["scope"]): string {
   return JSON.stringify(
     {
       scope,
-      package: pkg,
+      package: serializePackageForJson(pkg),
     },
     null,
     2,
@@ -76,7 +102,7 @@ function renderSingle(result: ExtractionResult, format: OutputFormat): string {
       return JSON.stringify(
         {
           scope: result.scope,
-          packages: result.packages,
+          packages: result.packages.map(serializePackageForJson),
           warnings: result.warnings,
         },
         null,
@@ -97,12 +123,12 @@ function renderSplit(result: ExtractionResult, format: OutputFormat): readonly R
     const baseFilename = sanitizePackageFilename(pkg.packageName, format);
     let filename = baseFilename;
     let counter = 2;
-    while (usedFilenames.has(filename)) {
+    while (usedFilenames.has(filename.toLowerCase())) {
       const stem = baseFilename.slice(0, -ext.length);
       filename = `${stem}-${counter}${ext}`;
       counter += 1;
     }
-    usedFilenames.add(filename);
+    usedFilenames.add(filename.toLowerCase());
 
     let content: string;
     switch (format) {

@@ -223,4 +223,117 @@ describe("extractSignatures", () => {
       "export declare function double(n: number): number;",
     );
   });
+
+  it("never writes .d.ts files into the target repo when importing outside package dir", async () => {
+    const root = await makeTempDir("sig-extract-cross-");
+    await writeFile(path.join(root, "pnpm-workspace.yaml"), `packages:\n  - "packages/*"\n`);
+
+    const tsconfig = JSON.stringify({
+      compilerOptions: {
+        target: "ES2023",
+        module: "nodenext",
+        moduleResolution: "nodenext",
+        strict: true,
+        noEmit: true,
+        allowImportingTsExtensions: true,
+      },
+      include: ["src"],
+    });
+
+    const aDir = path.join(root, "packages", "a");
+    const bDir = path.join(root, "packages", "b");
+    await mkdir(path.join(aDir, "src"), { recursive: true });
+    await mkdir(path.join(bDir, "src"), { recursive: true });
+
+    await writeFile(
+      path.join(bDir, "package.json"),
+      JSON.stringify({ name: "@cross/b", type: "module", exports: { ".": "./dist/index.js" } }),
+    );
+    await writeFile(path.join(bDir, "tsconfig.json"), tsconfig);
+    await writeFile(
+      path.join(bDir, "src", "index.ts"),
+      `export interface SharedB { readonly id: string; }\nexport function makeB(): SharedB { return { id: "b" }; }\n`,
+    );
+
+    await writeFile(
+      path.join(aDir, "package.json"),
+      JSON.stringify({ name: "@cross/a", type: "module", exports: { ".": "./dist/index.js" } }),
+    );
+    await writeFile(path.join(aDir, "tsconfig.json"), tsconfig);
+    await writeFile(
+      path.join(aDir, "src", "index.ts"),
+      `import { makeB, type SharedB } from "../../b/src/index.ts";\nexport function wrapB(): SharedB { return makeB(); }\n`,
+    );
+
+    const snapshotTree = async (dir: string): Promise<string[]> => {
+      const files: string[] = [];
+      const walk = async (cur: string): Promise<void> => {
+        for (const entry of await readdir(cur, { withFileTypes: true })) {
+          const full = path.join(cur, entry.name);
+          if (entry.isDirectory()) {
+            await walk(full);
+          } else {
+            files.push(path.relative(dir, full));
+          }
+        }
+      };
+      await walk(dir);
+      return files.sort();
+    };
+
+    const beforeTree = await snapshotTree(root);
+
+    const allResult = await extractSignatures({
+      cwd: root,
+      packages: ["@cross/a"],
+      scope: "all",
+      comments: "jsdoc",
+      stripInternal: false,
+      clean: true,
+    });
+
+    expect(await snapshotTree(root)).toEqual(beforeTree);
+    expect(allResult.packages[0]?.files.map((f) => f.relativePath)).toEqual([
+      "packages/a/src/index.d.ts",
+    ]);
+
+    const publicResult = await extractSignatures({
+      cwd: root,
+      packages: ["@cross/a"],
+      scope: "public",
+      comments: "jsdoc",
+      stripInternal: false,
+      clean: true,
+    });
+
+    expect(await snapshotTree(root)).toEqual(beforeTree);
+    const publicContent = publicResult.packages[0]?.files[0]?.content ?? "";
+    expect(publicContent).toContain("wrapB");
+    expect(publicContent).toContain("SharedB");
+  });
+
+  it("bundles a pre-existing .d.ts entry point in public scope", async () => {
+    const root = await makeTempDir("sig-extract-dts-entry-");
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "dts-only", types: "./types.d.ts" }),
+    );
+    await writeFile(
+      path.join(root, "types.d.ts"),
+      `export interface Prebuilt { readonly ok: boolean; }\n`,
+    );
+
+    const result = await extractSignatures({
+      cwd: root,
+      scope: "public",
+      comments: "jsdoc",
+      stripInternal: false,
+      clean: true,
+    });
+
+    expect(result.warnings).toEqual([]);
+    expect(result.packages[0]?.files).toHaveLength(1);
+    expect(result.packages[0]?.files[0]?.relativePath).toBe("types.d.ts");
+    expect(result.packages[0]?.files[0]?.content).toContain("interface Prebuilt");
+  });
 });

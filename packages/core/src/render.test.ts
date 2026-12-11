@@ -66,7 +66,7 @@ describe("renderSignatures", () => {
     }
   });
 
-  it("renders single JSON output with packages and warnings", () => {
+  it("renders single JSON output with packages and warnings without absolute packageDir", () => {
     const out = renderSignatures(fixtureResult, { format: "json", layout: "single" });
     expect(out.kind).toBe("single");
     if (out.kind === "single") {
@@ -75,6 +75,67 @@ describe("renderSignatures", () => {
         scope: "public",
         warnings: ["minor warning"],
       });
+      expect(out.content).not.toContain("/repo/packages/core");
+    }
+  });
+
+  it("expands markdown fences when content contains triple backticks", () => {
+    const fencedResult: ExtractionResult = {
+      cwd: "/repo",
+      scope: "public",
+      warnings: [],
+      packages: [
+        {
+          packageName: "@org/fenced",
+          packageDir: "/repo/packages/fenced",
+          relativeDir: "packages/fenced",
+          warnings: [],
+          files: [
+            {
+              relativePath: "packages/fenced/src/index.d.ts",
+              content:
+                "/**\n * ```ts\n * add(1, 2)\n * ```\n */\nexport declare function add(): void;",
+            },
+          ],
+        },
+      ],
+    };
+
+    const out = renderSignatures(fencedResult, { format: "md", layout: "single" });
+    expect(out.kind).toBe("single");
+    if (out.kind === "single") {
+      expect(out.content).toContain("````ts\n");
+      expect(out.content).toContain("\n````");
+    }
+  });
+
+  it("deduplicates split filenames case-insensitively", () => {
+    const collidingResult: ExtractionResult = {
+      cwd: "/repo",
+      scope: "public",
+      warnings: [],
+      packages: [
+        {
+          packageName: "Foo",
+          packageDir: "/repo/a",
+          relativeDir: "a",
+          warnings: [],
+          files: [],
+        },
+        {
+          packageName: "foo",
+          packageDir: "/repo/b",
+          relativeDir: "b",
+          warnings: [],
+          files: [],
+        },
+      ],
+    };
+
+    const out = renderSignatures(collidingResult, { format: "text", layout: "split" });
+    expect(out.kind).toBe("split");
+    if (out.kind === "split") {
+      expect(out.files.map((f) => f.filename)).toEqual(["Foo.d.ts", "foo-2.d.ts"]);
     }
   });
 

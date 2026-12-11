@@ -116,4 +116,10 @@ describe("signatures CLI", () => {
     const result = await runTestCommand(main, ["--cwd", root, "--pkg", "missing-pkg"]);
     expect(result.exitCode).toBe(1);
   });
+
+  it("exits with code 1 when the compiler fails for every package", async () => {
+    const root = await makeFixtureRepo();
+    const result = await runTestCommand(main, ["--cwd", root, "--compiler", "/usr/bin/false"]);
+    expect(result.exitCode).toBe(1);
+  });
 });
