@@ -66,7 +66,7 @@ afterEach(async () => {
   }
 });
 
-describe("katashiro CLI", () => {
+describe("yatano CLI", () => {
   it("prints text signatures to stdout by default", async () => {
     const root = await makeFixtureRepo();
     const result = await runTestCommand(main, ["--cwd", root, "--public"]);

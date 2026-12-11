@@ -1,9 +1,9 @@
 {
-  "name": "katashiro",
+  "name": "yatano",
   "version": "0.0.0",
   "license": "MIT",
   "bin": {
-    "katashiro": "./bin/katashiro"
+    "yatano": "./bin/yatano"
   },
   "files": [
     "bin",
@@ -26,8 +26,8 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@katashiro/core": "workspace:*",
     "@types/node": "catalog:",
+    "@yatano/core": "workspace:*",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"

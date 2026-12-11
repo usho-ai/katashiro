@@ -1,7 +1,7 @@
 import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { findWorkspaceRoot, resolveWorkspacePackageDirs } from "@katashiro/find-workspace-root";
+import { findWorkspaceRoot, resolveWorkspacePackageDirs } from "@yatano/find-workspace-root";
 import { z } from "zod";
 
 import type { DiscoveredEntryPoint, DiscoveredPackage, DiscoverOptions } from "./types.ts";

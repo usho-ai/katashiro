@@ -10,14 +10,14 @@ const fixtureResult: ExtractionResult = {
   warnings: ["minor warning"],
   packages: [
     {
-      packageName: "@katashiro/core",
+      packageName: "@yatano/core",
       packageDir: "/repo/packages/core",
       relativeDir: "packages/core",
       warnings: [],
       usage: {
-        usedBy: ["@katashiro/cli"],
+        usedBy: ["@yatano/cli"],
         subpaths: {
-          ".": { kind: "named", names: ["add"], usedBy: ["@katashiro/cli"] },
+          ".": { kind: "named", names: ["add"], usedBy: ["@yatano/cli"] },
         },
       },
       files: [
@@ -44,9 +44,9 @@ const fixtureResult: ExtractionResult = {
 
 describe("sanitizePackageFilename", () => {
   it("sanitizes scoped and unscoped package names", () => {
-    expect(sanitizePackageFilename("@katashiro/core", "text")).toBe("katashiro__core.d.ts");
-    expect(sanitizePackageFilename("@katashiro/core", "md")).toBe("katashiro__core.md");
-    expect(sanitizePackageFilename("@katashiro/core", "json")).toBe("katashiro__core.json");
+    expect(sanitizePackageFilename("@yatano/core", "text")).toBe("yatano__core.d.ts");
+    expect(sanitizePackageFilename("@yatano/core", "md")).toBe("yatano__core.md");
+    expect(sanitizePackageFilename("@yatano/core", "json")).toBe("yatano__core.json");
     expect(sanitizePackageFilename("plain-utils", "text")).toBe("plain-utils.d.ts");
   });
 });
@@ -66,7 +66,7 @@ describe("renderSignatures", () => {
     const out = renderSignatures(fixtureResult, { format: "md", layout: "single" });
     expect(out.kind).toBe("single");
     if (out.kind === "single") {
-      expect(out.content).toContain("# @katashiro/core");
+      expect(out.content).toContain("# @yatano/core");
       expect(out.content).toContain("## `packages/core/src/index.d.ts`");
       expect(out.content).toContain("```ts\nexport declare function add");
       expect(out.content).toContain("# plain-utils");
@@ -84,9 +84,9 @@ describe("renderSignatures", () => {
         warnings: ["minor warning"],
         packages: [
           {
-            packageName: "@katashiro/core",
+            packageName: "@yatano/core",
             usage: {
-              usedBy: ["@katashiro/cli"],
+              usedBy: ["@yatano/cli"],
             },
           },
           {
@@ -106,7 +106,7 @@ describe("renderSignatures", () => {
       warnings: [],
       packages: [
         {
-          packageName: "@katashiro/fenced",
+          packageName: "@yatano/fenced",
           packageDir: "/repo/packages/fenced",
           relativeDir: "packages/fenced",
           warnings: [],
@@ -165,9 +165,9 @@ describe("renderSignatures", () => {
     expect(out.kind).toBe("split");
     if (out.kind === "split") {
       expect(out.files).toHaveLength(2);
-      expect(out.files[0]?.filename).toBe("katashiro__core.md");
-      expect(out.files[0]?.packageName).toBe("@katashiro/core");
-      expect(out.files[0]?.content).toContain("# @katashiro/core");
+      expect(out.files[0]?.filename).toBe("yatano__core.md");
+      expect(out.files[0]?.packageName).toBe("@yatano/core");
+      expect(out.files[0]?.content).toContain("# @yatano/core");
       expect(out.files[1]?.filename).toBe("plain-utils.md");
       expect(out.files[1]?.content).toContain("# plain-utils");
     }
