@@ -1,11 +1,14 @@
 {
-  "name": "@org/cli",
+  "name": "katashiro",
   "version": "0.0.0",
-  "private": true,
   "license": "MIT",
   "bin": {
-    "signatures": "./dist/index.js"
+    "katashiro": "./bin/katashiro"
   },
+  "files": [
+    "bin",
+    "dist"
+  ],
   "type": "module",
   "scripts": {
     "build": "vp pack",
@@ -15,14 +18,21 @@
     "test": "vp test"
   },
   "dependencies": {
-    "@org/core": "workspace:*",
     "hacksh": "catalog:",
+    "oxc-parser": "catalog:",
+    "rolldown": "catalog:",
+    "rolldown-plugin-dts": "catalog:",
+    "yaml": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@katashiro/core": "workspace:*",
     "@types/node": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.18.0"
   }
 }

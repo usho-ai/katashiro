@@ -1,5 +1,5 @@
 {
-  "name": "@org/core",
+  "name": "@katashiro/core",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
@@ -14,7 +14,7 @@
     "test": "vp test"
   },
   "dependencies": {
-    "@org/find-workspace-root": "workspace:*",
+    "@katashiro/find-workspace-root": "workspace:*",
     "oxc-parser": "catalog:",
     "rolldown": "catalog:",
     "rolldown-plugin-dts": "catalog:",

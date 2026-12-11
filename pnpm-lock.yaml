@@ -262,16 +262,28 @@ importers:
 
   apps/cli:
     dependencies:
-      '@org/core':
-        specifier: workspace:*
-        version: link:../../packages/core
       hacksh:
         specifier: 'catalog:'
         version: 0.33.0(zod@4.6.7)
+      oxc-parser:
+        specifier: 'catalog:'
+        version: 0.162.0
+      rolldown:
+        specifier: 'catalog:'
+        version: 1.4.0
+      rolldown-plugin-dts:
+        specifier: 'catalog:'
+        version: 0.30.5(oxc-resolver@11.25.0)(rolldown@1.4.0)(typescript@7.0.2)
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@katashiro/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4
@@ -287,7 +299,7 @@ importers:
 
   packages/core:
     dependencies:
-      '@org/find-workspace-root':
+      '@katashiro/find-workspace-root':
         specifier: workspace:*
         version: link:../find-workspace-root
       oxc-parser:

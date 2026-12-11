@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { findWorkspaceRoot } from "@org/find-workspace-root";
+import { findWorkspaceRoot } from "@katashiro/find-workspace-root";
 import { parseSync } from "oxc-parser";
 import { rolldown } from "rolldown";
 import { dts } from "rolldown-plugin-dts";
