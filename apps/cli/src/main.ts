@@ -11,7 +11,7 @@ import {
   renderSignatures,
   type ExtractionScope,
   type OutputLayout,
-} from "@yatano/core";
+} from "@katashiro/core";
 import { defineCommand } from "hacksh";
 import { z } from "zod";
 
@@ -29,7 +29,7 @@ function splitCommaValues(values: readonly string[]): string[] {
 }
 
 export const main = defineCommand({
-  name: "yatano",
+  name: "katashiro",
   version: "0.0.0",
   description: "Extract TypeScript declarations and public API signatures",
   args: z.object({

@@ -281,12 +281,12 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@katashiro/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.4
-      '@yatano/core':
-        specifier: workspace:*
-        version: link:../../packages/core
       tsx:
         specifier: 'catalog:'
         version: 4.23.15
@@ -299,7 +299,7 @@ importers:
 
   packages/core:
     dependencies:
-      '@yatano/find-workspace-root':
+      '@katashiro/find-workspace-root':
         specifier: workspace:*
         version: link:../find-workspace-root
       oxc-parser:

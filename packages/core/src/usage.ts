@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { findWorkspaceRoot } from "@yatano/find-workspace-root";
+import { findWorkspaceRoot } from "@katashiro/find-workspace-root";
 import { parseSync } from "oxc-parser";
 
 import { discoverPackages } from "./discover.ts";

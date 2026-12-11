@@ -1,12 +1,12 @@
 {
-  "name": "@yatano/workspace",
+  "name": "@katashiro/workspace",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
   "type": "module",
   "scripts": {
     "check": "vp check",
-    "cli": "vp run yatano#start",
+    "cli": "vp run @katashiro/cli#start",
     "knip": "knip",
     "prepare": "vp config",
     "ready": "vp run check && vp run knip && vp run -r test && vp run -r build"
