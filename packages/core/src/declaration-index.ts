@@ -49,7 +49,13 @@ class LineIndex {
   constructor(source: string) {
     const starts: number[] = [0];
     for (let i = 0; i < source.length; i += 1) {
-      if (source.charCodeAt(i) === 10) {
+      const code = source.charCodeAt(i);
+      if (code === 10 || code === 0x2028 || code === 0x2029) {
+        starts.push(i + 1);
+      } else if (code === 13) {
+        if (source.charCodeAt(i + 1) === 10) {
+          i += 1;
+        }
         starts.push(i + 1);
       }
     }
@@ -329,6 +335,113 @@ function collectDeclaredNamesInProgram(
   return names;
 }
 
+type ImportedBinding =
+  | {
+      readonly kind: "named";
+      readonly importedName: string;
+      readonly source: string;
+    }
+  | {
+      readonly kind: "namespace";
+      readonly source: string;
+    };
+
+function collectImportedBindings(
+  programBody: readonly unknown[],
+  filter?: SurvivalFilter,
+): Map<string, ImportedBinding> {
+  const bindings = new Map<string, ImportedBinding>();
+  for (let stmtIndex = 0; stmtIndex < programBody.length; stmtIndex += 1) {
+    if (filter !== undefined) {
+      if (filter.strippedInternalIndices.has(stmtIndex)) {
+        continue;
+      }
+      if (filter.keptStmtIndices !== undefined && !filter.keptStmtIndices.has(stmtIndex)) {
+        const stmt = programBody[stmtIndex];
+        if (!isAstNode(stmt) || stmt.type !== "ImportDeclaration") {
+          continue;
+        }
+      }
+    }
+    const stmt = programBody[stmtIndex];
+    if (!isAstNode(stmt)) {
+      continue;
+    }
+    if (stmt.type === "ImportDeclaration") {
+      if (!isAstNode(stmt.source) || typeof stmt.source.value !== "string") {
+        continue;
+      }
+      const sourceSpecifier = stmt.source.value;
+      const specifiers = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
+      for (const spec of specifiers) {
+        if (!isAstNode(spec)) {
+          continue;
+        }
+        const localName = getIdentifierName(spec.local);
+        if (localName === null) {
+          continue;
+        }
+        if (spec.type === "ImportDefaultSpecifier") {
+          bindings.set(localName, {
+            kind: "named",
+            importedName: "default",
+            source: sourceSpecifier,
+          });
+        } else if (spec.type === "ImportNamespaceSpecifier") {
+          bindings.set(localName, {
+            kind: "namespace",
+            source: sourceSpecifier,
+          });
+        } else if (spec.type === "ImportSpecifier") {
+          const importedName = getExportIdentifierOrLiteral(spec.imported);
+          if (importedName !== null) {
+            bindings.set(localName, {
+              kind: "named",
+              importedName,
+              source: sourceSpecifier,
+            });
+          }
+        }
+      }
+    } else if (
+      stmt.type === "TSImportEqualsDeclaration" &&
+      isAstNode(stmt.moduleReference) &&
+      stmt.moduleReference.type === "TSExternalModuleReference" &&
+      isAstNode(stmt.moduleReference.expression) &&
+      typeof stmt.moduleReference.expression.value === "string"
+    ) {
+      const localName = getIdentifierName(stmt.id);
+      if (localName !== null) {
+        bindings.set(localName, {
+          kind: "named",
+          importedName: "=",
+          source: stmt.moduleReference.expression.value,
+        });
+      }
+    }
+  }
+  return bindings;
+}
+
+function makeExportFromImportedBinding(
+  exportName: string,
+  binding: ImportedBinding,
+): ExtractedExport {
+  if (binding.kind === "namespace") {
+    return {
+      kind: "star",
+      exportName,
+      source: binding.source,
+    };
+  }
+  return {
+    kind: "reexport",
+    exportName,
+    importedName: binding.importedName,
+    source: binding.source,
+  };
+}
+
 export function collectRawDeclarations(
   programBody: readonly unknown[],
   source: string,
@@ -336,6 +449,7 @@ export function collectRawDeclarations(
 ): readonly RawDeclarationEntry[] {
   const lineIndex = new LineIndex(source);
   const declaredNames = collectDeclaredNamesInProgram(programBody, filter);
+  const importedBindings = collectImportedBindings(programBody, filter);
   const out: RawDeclarationEntry[] = [];
 
   for (let stmtIndex = 0; stmtIndex < programBody.length; stmtIndex += 1) {
@@ -376,7 +490,10 @@ export function collectRawDeclarations(
         collectDeclarationFromNode(decl, stmtSpan, source, lineIndex, out);
       } else {
         const directName = getIdentifierName(decl);
-        if (directName === null || !declaredNames.has(directName)) {
+        if (
+          directName === null ||
+          (!declaredNames.has(directName) && !importedBindings.has(directName))
+        ) {
           out.push({
             kind: "default-expression",
             name: null,
@@ -486,6 +603,7 @@ export function buildDeclarationsAndExports(
     }
   }
 
+  const importedBindings = collectImportedBindings(programBody);
   const exportsList: ExtractedExport[] = [];
 
   for (const stmt of programBody) {
@@ -551,16 +669,20 @@ export function buildDeclarationsAndExports(
             continue;
           }
           const targets = declsByName.get(localName);
-          if (targets === undefined) {
+          if (targets !== undefined) {
+            for (const target of targets) {
+              exportsList.push({
+                kind: "local",
+                exportName,
+                localName,
+                declarationId: target.id,
+              });
+            }
             continue;
           }
-          for (const target of targets) {
-            exportsList.push({
-              kind: "local",
-              exportName,
-              localName,
-              declarationId: target.id,
-            });
+          const imported = importedBindings.get(localName);
+          if (imported !== undefined) {
+            exportsList.push(makeExportFromImportedBinding(exportName, imported));
           }
         }
       }
@@ -588,6 +710,11 @@ export function buildDeclarationsAndExports(
                 localName,
                 declarationId: target.id,
               });
+            }
+          } else {
+            const imported = importedBindings.get(localName);
+            if (imported !== undefined) {
+              exportsList.push(makeExportFromImportedBinding("default", imported));
             }
           }
         }

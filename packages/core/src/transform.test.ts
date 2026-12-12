@@ -768,4 +768,65 @@ describe("transformSkeletonDetailed & transformDeclarationDetailed", () => {
       },
     ]);
   });
+
+  it("preserves exports of imported bindings across named, type-only, namespace, and default imports", () => {
+    const source = [
+      `import { foo as local } from "./dep";`,
+      `import type { FooType } from "./types";`,
+      `import * as ns from "./ns";`,
+      `import Def from "./def";`,
+      `export { local as publicName };`,
+      `export type { FooType };`,
+      `export { ns };`,
+      `export default Def;`,
+    ].join("\n");
+
+    const skel = transformSkeletonDetailed(
+      source,
+      "barrel.ts",
+      { comments: "none", clean: true, exportsOnly: true },
+      "src/barrel.ts",
+    );
+    expect(skel.declarations).toEqual([]);
+    expect(skel.exports).toEqual([
+      { kind: "reexport", exportName: "publicName", importedName: "foo", source: "./dep" },
+      { kind: "reexport", exportName: "FooType", importedName: "FooType", source: "./types" },
+      { kind: "star", exportName: "ns", source: "./ns" },
+      { kind: "reexport", exportName: "default", importedName: "default", source: "./def" },
+    ]);
+
+    const dts = transformDeclarationDetailed(
+      source,
+      { comments: "none", clean: true },
+      "src/barrel.d.ts",
+    );
+    expect(dts.declarations).toEqual([]);
+    expect(dts.exports).toEqual(skel.exports);
+  });
+
+  it("counts CR, U+2028, and U+2029 line terminators in declaration ids and ranges", () => {
+    for (const sep of ["\r", "\u2028", "\u2029"]) {
+      const source = `const a = 1;${sep}export const b = 2;`;
+      const res = transformSkeletonDetailed(
+        source,
+        "sep.ts",
+        { comments: "none", clean: true },
+        "src/sep.ts",
+      );
+      expect(res.declarations).toHaveLength(2);
+      expect(res.declarations[1]).toMatchObject({
+        id: "src/sep.ts#L2:1",
+        name: "b",
+        outputRange: {
+          start: { line: 2, column: 1 },
+        },
+        source: {
+          path: "src/sep.ts",
+          range: {
+            start: { line: 2, column: 1 },
+          },
+        },
+      });
+    }
+  });
 });
