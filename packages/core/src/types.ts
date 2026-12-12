@@ -73,9 +73,70 @@ export interface ExtractOptions {
   readonly compiler?: string;
 }
 
+export interface Position {
+  readonly line: number;
+  readonly column: number;
+}
+
+export interface Range {
+  readonly start: Position;
+  readonly end: Position;
+}
+
+export interface SourceLocation {
+  readonly path: string;
+  readonly range: Range;
+}
+
+export type DeclarationKind =
+  | "function"
+  | "class"
+  | "interface"
+  | "type"
+  | "enum"
+  | "variable"
+  | "namespace"
+  | "default-expression";
+
+export interface ExtractedDeclaration {
+  readonly id: string;
+  readonly name: string | null;
+  readonly kind: DeclarationKind;
+  readonly text: string;
+  readonly outputRange: Range;
+  readonly source: SourceLocation | null;
+}
+
+export type ExtractedExport =
+  | {
+      readonly kind: "local";
+      readonly exportName: string;
+      readonly localName: string | null;
+      readonly declarationId: string;
+    }
+  | {
+      readonly kind: "reexport";
+      readonly exportName: string;
+      readonly importedName: string;
+      readonly source: string;
+    }
+  | {
+      readonly kind: "star";
+      readonly exportName: string | null;
+      readonly source: string;
+    };
+
 export interface ExtractedFile {
   readonly relativePath: string;
   readonly content: string;
+  readonly declarations: readonly ExtractedDeclaration[];
+  readonly exports: readonly ExtractedExport[];
+}
+
+export interface DetailedTransformResult {
+  readonly content: string;
+  readonly declarations: readonly ExtractedDeclaration[];
+  readonly exports: readonly ExtractedExport[];
 }
 
 export interface PackageExtractionResult {

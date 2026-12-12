@@ -100,6 +100,7 @@ function renderPackageJson(
 ): string {
   return JSON.stringify(
     {
+      schemaVersion: 1,
       scope,
       emit,
       package: serializePackageForJson(pkg),
@@ -124,6 +125,7 @@ function renderSingle(result: ExtractionResult, format: OutputFormat): string {
     case "json":
       return JSON.stringify(
         {
+          schemaVersion: 1,
           scope: result.scope,
           emit: result.emit,
           packages: result.packages.map(serializePackageForJson),

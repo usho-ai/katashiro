@@ -192,6 +192,7 @@ describe("katashiro CLI", () => {
       .join("");
     const parsed: unknown = JSON.parse(jsonText);
     expect(parsed).toMatchObject({
+      schemaVersion: 1,
       scope: "used",
       emit: "dts",
     });
@@ -249,6 +250,69 @@ describe("katashiro CLI", () => {
       .map((e) => (e.type === "output" && e.kind === "text" ? e.text : ""))
       .join("");
     expect(emptyText).toBe("");
+  });
+
+  it("emits schemaVersion, declarations, exports, and source anchors in skeleton JSON output", async () => {
+    const root = await makeFixtureRepo();
+    const res = await runTestCommand(main, [
+      "--cwd",
+      root,
+      "--emit",
+      "skeleton",
+      "--scope",
+      "exports",
+      "--comments",
+      "none",
+      "--format",
+      "json",
+    ]);
+    expect(res.exitCode).toBe(0);
+    const jsonText = res.events
+      .filter((e) => e.type === "output" && e.kind === "text")
+      .map((e) => (e.type === "output" && e.kind === "text" ? e.text : ""))
+      .join("");
+    const parsed: unknown = JSON.parse(jsonText);
+    expect(parsed).toMatchObject({
+      schemaVersion: 1,
+      scope: "exports",
+      emit: "skeleton",
+      packages: [
+        {
+          packageName: "@demo/math",
+          files: [
+            {
+              relativePath: "packages/math/src/index.ts",
+              declarations: [
+                {
+                  id: "packages/math/src/index.ts#L1:1",
+                  name: "add",
+                  kind: "function",
+                  text: "export function add(a: number, b: number): number {}",
+                  source: {
+                    path: "packages/math/src/index.ts",
+                    range: {
+                      start: { line: 3, column: 1 },
+                      end: { line: 5, column: 2 },
+                    },
+                  },
+                },
+              ],
+              exports: [
+                {
+                  kind: "local",
+                  exportName: "add",
+                  localName: "add",
+                  declarationId: "packages/math/src/index.ts#L1:1",
+                },
+              ],
+            },
+            {
+              relativePath: "packages/math/src/internal.ts",
+            },
+          ],
+        },
+      ],
+    });
   });
 
   it("rejects conflicting flags with exit code 2", async () => {

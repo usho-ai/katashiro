@@ -29,9 +29,7 @@ katashiro --cwd /path/to/repo --public
 katashiro --public --split --format md -o ./out
 ```
 
-When developing inside this repository, you can invoke the local CLI via `vp run cli -- <args>`.
-
-> Note: `vp run cli` runs from `apps/cli`, so relative paths passed to `-o` or positional targets resolve from `apps/cli`. Use absolute paths (e.g. `"$PWD/out"`) or run `node apps/cli/dist/index.js` directly from your repo root.
+When developing inside this repository, you can run the built CLI via `node apps/cli/dist/index.js <args>` from the repo root.
 
 ## LLM context & intuitiveness testing recipes
 
@@ -52,6 +50,7 @@ katashiro --emit skeleton --scope exports --comments none --format json
 - `skeleton` (`--emit skeleton`): syntax-level skeleton produced by `oxc-parser` where function bodies (including expression-bodied arrows) and `static` blocks are replaced with `{}`. Default parameter values, class field initializers, and constant initializers remain as written; `skeleton` does not guarantee complete implementation hiding or type equivalence.
 - `--scope exports` (`--emit skeleton` only): keeps each file's `export` statements and the same-file declarations/imports referenced by their remaining syntax; does not resolve cross-file re-exports or guarantee type-checkability.
 - `--public` (`--scope public`): bundled `.d.ts` per package entry point.
+- `--format json`: emits `schemaVersion: 1` along with per-file `declarations` (with `id`, `name`, `kind`, `text`, `outputRange`, and `source`) and `exports` (`local`, `reexport`, `star`). Original implementation `source` anchors are populated in `skeleton` mode only (`null` in `dts` mode).
 
 ## Options
 

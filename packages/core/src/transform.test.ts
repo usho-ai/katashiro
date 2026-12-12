@@ -1,7 +1,12 @@
 import { parseSync } from "oxc-parser";
 import { describe, expect, it } from "vite-plus/test";
 
-import { transformDeclaration, transformSkeleton } from "./transform.ts";
+import {
+  transformDeclaration,
+  transformDeclarationDetailed,
+  transformSkeleton,
+  transformSkeletonDetailed,
+} from "./transform.ts";
 
 describe("transformDeclaration", () => {
   const sample = [
@@ -487,5 +492,341 @@ describe("transformSkeleton", () => {
       );
       expect(out).toBe("");
     });
+  });
+});
+
+describe("transformSkeletonDetailed & transformDeclarationDetailed", () => {
+  it("indexes overloaded functions with distinct ids, outputRanges, and sources", () => {
+    const source = [
+      `export function f(x: string): string;`,
+      `export function f(x: number): number;`,
+      `export function f(x: string | number): string | number {`,
+      `  return x;`,
+      `}`,
+    ].join("\n");
+
+    const res = transformSkeletonDetailed(
+      source,
+      "overloads.ts",
+      { comments: "none", clean: true },
+      "src/overloads.ts",
+    );
+
+    expect(res.declarations).toHaveLength(3);
+    const ids = res.declarations.map((d) => d.id);
+    expect(new Set(ids).size).toBe(3);
+    expect(res.declarations[0]?.source?.range.start.line).toBe(1);
+    expect(res.declarations[1]?.source?.range.start.line).toBe(2);
+    expect(res.declarations[2]?.source?.range.start.line).toBe(3);
+    expect(res.declarations[2]?.source?.range.end.line).toBe(5);
+    expect(res.declarations[2]?.text).toBe(
+      "export function f(x: string | number): string | number {}",
+    );
+    expect(res.exports).toEqual([
+      { kind: "local", exportName: "f", localName: "f", declarationId: ids[0] },
+      { kind: "local", exportName: "f", localName: "f", declarationId: ids[1] },
+      { kind: "local", exportName: "f", localName: "f", declarationId: ids[2] },
+    ]);
+  });
+
+  it("links multiple aliased exports to the same declarationId", () => {
+    const source = [
+      `function foo() {`,
+      `  return 1;`,
+      `}`,
+      `export { foo as bar, foo as baz };`,
+    ].join("\n");
+
+    const res = transformSkeletonDetailed(
+      source,
+      "alias.ts",
+      { comments: "none", clean: true, exportsOnly: true },
+      "src/alias.ts",
+    );
+
+    expect(res.declarations).toHaveLength(1);
+    const decl = res.declarations[0]!;
+    expect(decl.name).toBe("foo");
+    expect(decl.kind).toBe("function");
+    expect(decl.source).toEqual({
+      path: "src/alias.ts",
+      range: { start: { line: 1, column: 1 }, end: { line: 3, column: 2 } },
+    });
+    expect(res.exports).toEqual([
+      { kind: "local", exportName: "bar", localName: "foo", declarationId: decl.id },
+      { kind: "local", exportName: "baz", localName: "foo", declarationId: decl.id },
+    ]);
+  });
+
+  it("indexes anonymous default functions and default expressions", () => {
+    const anonFn = transformSkeletonDetailed(
+      `export default function () {\n  return 1;\n}`,
+      "anon.ts",
+      { comments: "none", clean: true },
+      "src/anon.ts",
+    );
+    expect(anonFn.declarations).toHaveLength(1);
+    expect(anonFn.declarations[0]).toMatchObject({
+      name: null,
+      kind: "function",
+      text: "export default function () {}",
+    });
+    expect(anonFn.exports).toEqual([
+      {
+        kind: "local",
+        exportName: "default",
+        localName: null,
+        declarationId: anonFn.declarations[0]!.id,
+      },
+    ]);
+
+    const defaultExpr = transformSkeletonDetailed(
+      `export default 42;`,
+      "expr.ts",
+      { comments: "none", clean: true },
+      "src/expr.ts",
+    );
+    expect(defaultExpr.declarations).toHaveLength(1);
+    expect(defaultExpr.declarations[0]).toMatchObject({
+      name: null,
+      kind: "default-expression",
+      text: "export default 42;",
+    });
+    expect(defaultExpr.exports).toEqual([
+      {
+        kind: "local",
+        exportName: "default",
+        localName: null,
+        declarationId: defaultExpr.declarations[0]!.id,
+      },
+    ]);
+  });
+
+  it("indexes re-exports and star exports", () => {
+    const source = [
+      `export { a as b } from "./x";`,
+      `export * from "./y";`,
+      `export * as ns from "./z";`,
+    ].join("\n");
+
+    const res = transformSkeletonDetailed(
+      source,
+      "reexport.ts",
+      { comments: "none", clean: true },
+      "src/reexport.ts",
+    );
+
+    expect(res.declarations).toEqual([]);
+    expect(res.exports).toEqual([
+      { kind: "reexport", exportName: "b", importedName: "a", source: "./x" },
+      { kind: "star", exportName: null, source: "./y" },
+      { kind: "star", exportName: "ns", source: "./z" },
+    ]);
+  });
+
+  it("indexes multi-declarator variables with unique ids and accurate source mapping", () => {
+    const multiExport = transformSkeletonDetailed(
+      `export const a = 1, b = 2;`,
+      "multi.ts",
+      { comments: "none", clean: true },
+      "src/multi.ts",
+    );
+    expect(multiExport.declarations).toHaveLength(2);
+    expect(multiExport.declarations[0]?.name).toBe("a");
+    expect(multiExport.declarations[1]?.name).toBe("b");
+    expect(multiExport.declarations[0]?.id).not.toBe(multiExport.declarations[1]?.id);
+    expect(multiExport.exports).toEqual([
+      {
+        kind: "local",
+        exportName: "a",
+        localName: "a",
+        declarationId: multiExport.declarations[0]!.id,
+      },
+      {
+        kind: "local",
+        exportName: "b",
+        localName: "b",
+        declarationId: multiExport.declarations[1]!.id,
+      },
+    ]);
+
+    const pruned = transformSkeletonDetailed(
+      `const a = 1, b = secret();\nexport { a };`,
+      "pruned.ts",
+      { comments: "none", clean: true, exportsOnly: true },
+      "src/pruned.ts",
+    );
+    expect(pruned.declarations).toHaveLength(1);
+    expect(pruned.declarations[0]?.name).toBe("a");
+    expect(pruned.declarations[0]?.source?.range.start).toEqual({ line: 1, column: 7 });
+    expect(pruned.exports).toEqual([
+      {
+        kind: "local",
+        exportName: "a",
+        localName: "a",
+        declarationId: pruned.declarations[0]!.id,
+      },
+    ]);
+  });
+
+  it("indexes classes and namespaces as single top-level declarations without member expansion", () => {
+    const source = [
+      `export class Service {`,
+      `  method(): number {`,
+      `    return 1;`,
+      `  }`,
+      `}`,
+      `export namespace Util {`,
+      `  export const version = 1;`,
+      `}`,
+    ].join("\n");
+
+    const res = transformSkeletonDetailed(
+      source,
+      "containers.ts",
+      { comments: "none", clean: true },
+      "src/containers.ts",
+    );
+
+    expect(res.declarations.map((d) => ({ name: d.name, kind: d.kind }))).toEqual([
+      { name: "Service", kind: "class" },
+      { name: "Util", kind: "namespace" },
+    ]);
+    expect(res.declarations[0]?.source?.range.start.line).toBe(1);
+    expect(res.declarations[0]?.source?.range.end.line).toBe(5);
+    expect(res.declarations[1]?.source?.range.start.line).toBe(6);
+    expect(res.declarations[1]?.source?.range.end.line).toBe(8);
+  });
+
+  it("handles CRLF and Unicode/emoji without shifting line/column/source positions", () => {
+    const source = [
+      `// 削除されるコメント 🚀`,
+      `export const greeting = "こんにちは 🎉";`,
+      `export function run(x: number): number {`,
+      `  const msg = "テスト";`,
+      `  return x + msg.length;`,
+      `}`,
+    ].join("\r\n");
+
+    const res = transformSkeletonDetailed(
+      source,
+      "unicode.ts",
+      { comments: "none", clean: true },
+      "src/unicode.ts",
+    );
+
+    expect(res.declarations).toHaveLength(2);
+    expect(res.declarations[0]?.outputRange.start).toEqual({ line: 1, column: 1 });
+    expect(res.declarations[0]?.text).toBe(`export const greeting = "こんにちは 🎉";`);
+    expect(res.declarations[0]?.source?.range.start).toEqual({ line: 2, column: 1 });
+
+    expect(res.declarations[1]?.outputRange.start).toEqual({ line: 2, column: 1 });
+    expect(res.declarations[1]?.text).toBe(`export function run(x: number): number {}`);
+    expect(res.declarations[1]?.source).toEqual({
+      path: "src/unicode.ts",
+      range: { start: { line: 3, column: 1 }, end: { line: 6, column: 2 } },
+    });
+  });
+
+  it("sets source to null in transformDeclarationDetailed while indexing declarations and exports", () => {
+    const dtsSource = [
+      `export declare function add(a: number, b: number): number;`,
+      `export type Num = number;`,
+    ].join("\n");
+
+    const res = transformDeclarationDetailed(
+      dtsSource,
+      { comments: "none", clean: true },
+      "packages/math/src/index.d.ts",
+    );
+
+    expect(res.declarations).toHaveLength(2);
+    expect(res.declarations[0]).toMatchObject({
+      id: "packages/math/src/index.d.ts#L1:1",
+      name: "add",
+      kind: "function",
+      source: null,
+    });
+    expect(res.declarations[1]).toMatchObject({
+      id: "packages/math/src/index.d.ts#L2:1",
+      name: "Num",
+      kind: "type",
+      source: null,
+    });
+    expect(res.exports).toEqual([
+      {
+        kind: "local",
+        exportName: "add",
+        localName: "add",
+        declarationId: "packages/math/src/index.d.ts#L1:1",
+      },
+      {
+        kind: "local",
+        exportName: "Num",
+        localName: "Num",
+        declarationId: "packages/math/src/index.d.ts#L2:1",
+      },
+    ]);
+  });
+
+  it("preserves exports of imported bindings across named, type-only, namespace, and default imports", () => {
+    const source = [
+      `import { foo as local } from "./dep";`,
+      `import type { FooType } from "./types";`,
+      `import * as ns from "./ns";`,
+      `import Def from "./def";`,
+      `export { local as publicName };`,
+      `export type { FooType };`,
+      `export { ns };`,
+      `export default Def;`,
+    ].join("\n");
+
+    const skel = transformSkeletonDetailed(
+      source,
+      "barrel.ts",
+      { comments: "none", clean: true, exportsOnly: true },
+      "src/barrel.ts",
+    );
+    expect(skel.declarations).toEqual([]);
+    expect(skel.exports).toEqual([
+      { kind: "reexport", exportName: "publicName", importedName: "foo", source: "./dep" },
+      { kind: "reexport", exportName: "FooType", importedName: "FooType", source: "./types" },
+      { kind: "star", exportName: "ns", source: "./ns" },
+      { kind: "reexport", exportName: "default", importedName: "default", source: "./def" },
+    ]);
+
+    const dts = transformDeclarationDetailed(
+      source,
+      { comments: "none", clean: true },
+      "src/barrel.d.ts",
+    );
+    expect(dts.declarations).toEqual([]);
+    expect(dts.exports).toEqual(skel.exports);
+  });
+
+  it("counts CR, U+2028, and U+2029 line terminators in declaration ids and ranges", () => {
+    for (const sep of ["\r", "\u2028", "\u2029"]) {
+      const source = `const a = 1;${sep}export const b = 2;`;
+      const res = transformSkeletonDetailed(
+        source,
+        "sep.ts",
+        { comments: "none", clean: true },
+        "src/sep.ts",
+      );
+      expect(res.declarations).toHaveLength(2);
+      expect(res.declarations[1]).toMatchObject({
+        id: "src/sep.ts#L2:1",
+        name: "b",
+        outputRange: {
+          start: { line: 2, column: 1 },
+        },
+        source: {
+          path: "src/sep.ts",
+          range: {
+            start: { line: 2, column: 1 },
+          },
+        },
+      });
+    }
   });
 });

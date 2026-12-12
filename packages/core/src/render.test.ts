@@ -24,6 +24,27 @@ const fixtureResult: ExtractionResult = {
         {
           relativePath: "packages/core/src/index.d.ts",
           content: "export declare function add(a: number, b: number): number;",
+          declarations: [
+            {
+              id: "packages/core/src/index.d.ts#L1:1",
+              name: "add",
+              kind: "function",
+              text: "export declare function add(a: number, b: number): number;",
+              outputRange: {
+                start: { line: 1, column: 1 },
+                end: { line: 1, column: 57 },
+              },
+              source: null,
+            },
+          ],
+          exports: [
+            {
+              kind: "local",
+              exportName: "add",
+              localName: "add",
+              declarationId: "packages/core/src/index.d.ts#L1:1",
+            },
+          ],
         },
       ],
     },
@@ -36,6 +57,27 @@ const fixtureResult: ExtractionResult = {
         {
           relativePath: "packages/utils/src/index.d.ts",
           content: "export declare const VERSION: string;",
+          declarations: [
+            {
+              id: "packages/utils/src/index.d.ts#L1:1",
+              name: "VERSION",
+              kind: "variable",
+              text: "export declare const VERSION: string;",
+              outputRange: {
+                start: { line: 1, column: 1 },
+                end: { line: 1, column: 38 },
+              },
+              source: null,
+            },
+          ],
+          exports: [
+            {
+              kind: "local",
+              exportName: "VERSION",
+              localName: "VERSION",
+              declarationId: "packages/utils/src/index.d.ts#L1:1",
+            },
+          ],
         },
       ],
     },
@@ -88,6 +130,7 @@ describe("renderSignatures", () => {
     if (out.kind === "single") {
       const parsed: unknown = JSON.parse(out.content);
       expect(parsed).toMatchObject({
+        schemaVersion: 1,
         scope: "public",
         emit: "dts",
         warnings: ["minor warning"],
@@ -97,6 +140,27 @@ describe("renderSignatures", () => {
             usage: {
               usedBy: ["@katashiro/cli"],
             },
+            files: [
+              {
+                relativePath: "packages/core/src/index.d.ts",
+                declarations: [
+                  {
+                    id: "packages/core/src/index.d.ts#L1:1",
+                    name: "add",
+                    kind: "function",
+                    source: null,
+                  },
+                ],
+                exports: [
+                  {
+                    kind: "local",
+                    exportName: "add",
+                    localName: "add",
+                    declarationId: "packages/core/src/index.d.ts#L1:1",
+                  },
+                ],
+              },
+            ],
           },
           {
             packageName: "plain-utils",
@@ -124,6 +188,8 @@ describe("renderSignatures", () => {
               relativePath: "packages/fenced/src/index.d.ts",
               content:
                 "/**\n * ```ts\n * add(1, 2)\n * ```\n */\nexport declare function add(): void;",
+              declarations: [],
+              exports: [],
             },
           ],
         },
@@ -193,6 +259,23 @@ describe("renderSignatures", () => {
     expect(out.kind).toBe("split");
     if (out.kind === "split") {
       expect(out.files.map((f) => f.filename)).toEqual(["katashiro__core.ts", "plain-utils.ts"]);
+    }
+  });
+
+  it("includes schemaVersion: 1 in split JSON output", () => {
+    const out = renderSignatures(fixtureResult, { format: "json", layout: "split" });
+    expect(out.kind).toBe("split");
+    if (out.kind === "split") {
+      expect(out.files).toHaveLength(2);
+      const parsed: unknown = JSON.parse(out.files[0]?.content ?? "");
+      expect(parsed).toMatchObject({
+        schemaVersion: 1,
+        scope: "public",
+        emit: "dts",
+        package: {
+          packageName: "@katashiro/core",
+        },
+      });
     }
   });
 });

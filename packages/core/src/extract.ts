@@ -20,7 +20,7 @@ import { rolldown } from "rolldown";
 import { dts } from "rolldown-plugin-dts";
 
 import { discoverPackages } from "./discover.ts";
-import { transformDeclaration, transformSkeleton } from "./transform.ts";
+import { transformDeclarationDetailed, transformSkeletonDetailed } from "./transform.ts";
 import type {
   DiscoveredEntryPoint,
   DiscoveredPackage,
@@ -506,13 +506,19 @@ function pushTransformedDeclaration(
   options: Pick<ExtractOptions, "comments" | "clean">,
 ): void {
   try {
-    const content = transformDeclaration(source, {
-      comments: options.comments,
-      clean: options.clean,
-    });
+    const transformed = transformDeclarationDetailed(
+      source,
+      {
+        comments: options.comments,
+        clean: options.clean,
+      },
+      relativePath,
+    );
     files.push({
       relativePath,
-      content,
+      content: transformed.content,
+      declarations: transformed.declarations,
+      exports: transformed.exports,
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -537,18 +543,25 @@ async function extractPackageSkeleton(
     const relativePath = toPosixPath(path.relative(workspaceRoot, filePath));
     const raw = await readFile(filePath, "utf8");
     try {
-      const content = transformSkeleton(raw, filePath, {
-        comments: options.comments,
-        clean: options.clean,
-        stripInternal: options.stripInternal,
-        exportsOnly: options.scope === "exports",
-      });
-      if (options.scope === "exports" && content.length === 0) {
+      const transformed = transformSkeletonDetailed(
+        raw,
+        filePath,
+        {
+          comments: options.comments,
+          clean: options.clean,
+          stripInternal: options.stripInternal,
+          exportsOnly: options.scope === "exports",
+        },
+        relativePath,
+      );
+      if (options.scope === "exports" && transformed.content.length === 0) {
         continue;
       }
       files.push({
         relativePath,
-        content,
+        content: transformed.content,
+        declarations: transformed.declarations,
+        exports: transformed.exports,
       });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);

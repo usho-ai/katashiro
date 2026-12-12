@@ -627,6 +627,37 @@ describe("extractSignatures", () => {
     expect(content).toContain("export function run(input: Helper): number {}");
     expect(content).not.toContain("Unused");
     expect(content).not.toContain("secret");
+
+    const apiFile = result.packages[0]?.files[0];
+    expect(apiFile?.declarations.map((d) => d.name)).toEqual(["Helper", "run"]);
+    expect(apiFile?.declarations[1]?.source).toEqual({
+      path: "src/api.ts",
+      range: { start: { line: 4, column: 1 }, end: { line: 4, column: 79 } },
+    });
+    expect(apiFile?.exports).toEqual([
+      {
+        kind: "local",
+        exportName: "run",
+        localName: "run",
+        declarationId: apiFile?.declarations[1]?.id,
+      },
+    ]);
+
+    const dtsResult = await extractSignatures({
+      cwd: root,
+      scope: "all",
+      emit: "dts",
+      comments: "none",
+      stripInternal: false,
+      clean: true,
+    });
+    const dtsApiFile = dtsResult.packages[0]?.files.find((f) =>
+      f.relativePath.endsWith("api.d.ts"),
+    );
+    expect(dtsApiFile?.declarations.some((d) => d.name === "run" && d.source === null)).toBe(true);
+    expect(dtsApiFile?.exports.some((e) => e.kind === "local" && e.exportName === "run")).toBe(
+      true,
+    );
   });
 
   it("records a warning and skips unparseable files in skeleton mode", async () => {
