@@ -625,7 +625,6 @@ function collectReferencedIdentifiers(
       if (node.declaration !== null && node.declaration !== undefined) {
         collectReferencedIdentifiers(node.declaration, scope, "value", refs);
       } else if (node.source === null && Array.isArray(node.specifiers)) {
-        const isTypeOnlyExport = node.exportKind === "type";
         for (const spec of node.specifiers) {
           if (!isAstNode(spec)) {
             continue;
@@ -634,17 +633,11 @@ function collectReferencedIdentifiers(
           if (localName === null) {
             continue;
           }
-          if (isTypeOnlyExport || spec.exportKind === "type") {
-            if (!scope.types.has(localName)) {
-              refs.types.add(localName);
-            }
-          } else {
-            if (!scope.values.has(localName)) {
-              refs.values.add(localName);
-            }
-            if (!scope.types.has(localName)) {
-              refs.types.add(localName);
-            }
+          if (!scope.values.has(localName)) {
+            refs.values.add(localName);
+          }
+          if (!scope.types.has(localName)) {
+            refs.types.add(localName);
           }
         }
       }
@@ -653,6 +646,10 @@ function collectReferencedIdentifiers(
 
     case "ExportDefaultDeclaration": {
       collectReferencedIdentifiers(node.declaration, scope, "value", refs);
+      const directName = getIdentifierName(node.declaration);
+      if (directName !== null && !scope.types.has(directName)) {
+        refs.types.add(directName);
+      }
       return;
     }
 
@@ -756,16 +753,12 @@ function findAttachedLeadingComment(
 
 function isImportSpecifierUsed(
   spec: AstNode,
-  isTypeOnlyImport: boolean,
   usedValues: ReadonlySet<string>,
   usedTypes: ReadonlySet<string>,
 ): boolean {
   const localName = getIdentifierName(spec.local);
   if (localName === null) {
     return false;
-  }
-  if (isTypeOnlyImport || spec.importKind === "type") {
-    return usedTypes.has(localName);
   }
   return usedValues.has(localName) || usedTypes.has(localName);
 }
@@ -791,7 +784,7 @@ function buildTrimmedImport(
     if (!isAstNode(spec)) {
       continue;
     }
-    if (!isImportSpecifierUsed(spec, isTypeOnlyImport, usedValues, usedTypes)) {
+    if (!isImportSpecifierUsed(spec, usedValues, usedTypes)) {
       continue;
     }
     const span = getSpan(spec);
@@ -1046,10 +1039,8 @@ export function collectExportsOnlyEdits(
 
     if (stmt.type === "ImportDeclaration") {
       const specifiers = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
-      const isTypeOnlyImport = stmt.importKind === "type";
       const keptCount = specifiers.filter(
-        (spec) =>
-          isAstNode(spec) && isImportSpecifierUsed(spec, isTypeOnlyImport, usedValues, usedTypes),
+        (spec) => isAstNode(spec) && isImportSpecifierUsed(spec, usedValues, usedTypes),
       ).length;
 
       if (keptCount === 0) {

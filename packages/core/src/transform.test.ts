@@ -428,6 +428,36 @@ describe("transformSkeleton", () => {
       expect(typeRefDoesNotPullSameNameValue).not.toContain("secret");
       expect(typeRefDoesNotPullSameNameValue).toContain("type Foo = string;");
       expect(typeRefDoesNotPullSameNameValue).toContain("export type Bar = Foo;");
+
+      const typeOnlyImportWithTypeof = runExportsOnly(
+        [
+          `import type { Foo, Unused } from "./foo";`,
+          `import { type Bar, UnusedVal } from "./bar";`,
+          `export type X = typeof Foo;`,
+          `export type Y = typeof Bar;`,
+        ].join("\n"),
+      );
+      expect(typeOnlyImportWithTypeof).toContain(`import type { Foo } from "./foo";`);
+      expect(typeOnlyImportWithTypeof).toContain(`import { type Bar } from "./bar";`);
+      expect(typeOnlyImportWithTypeof).not.toContain("Unused");
+
+      const defaultExportInterface = runExportsOnly(
+        [
+          `interface Foo { x: string; }`,
+          `interface Unused { y: number; }`,
+          `export default Foo;`,
+        ].join("\n"),
+      );
+      expect(defaultExportInterface).toContain("interface Foo { x: string; }");
+      expect(defaultExportInterface).toContain("export default Foo;");
+      expect(defaultExportInterface).not.toContain("Unused");
+
+      const exportTypeOfValue = runExportsOnly(
+        [`const foo = 1;`, `const unused = 2;`, `export type { foo };`].join("\n"),
+      );
+      expect(exportTypeOfValue).toContain("const foo = 1;");
+      expect(exportTypeOfValue).toContain("export type { foo };");
+      expect(exportTypeOfValue).not.toContain("unused");
     });
 
     it("keeps lowercase root objects referenced by JSX member expressions", () => {
