@@ -1,6 +1,7 @@
+import { parseSync } from "oxc-parser";
 import { describe, expect, it } from "vite-plus/test";
 
-import { transformDeclaration } from "./transform.ts";
+import { transformDeclaration, transformSkeleton } from "./transform.ts";
 
 describe("transformDeclaration", () => {
   const sample = [
@@ -86,5 +87,101 @@ describe("transformDeclaration", () => {
       clean: true,
     });
     expect(out).toBe("export declare const x: number;");
+  });
+
+  it("throws when declaration source has syntax errors", () => {
+    expect(() =>
+      transformDeclaration("export declare function broken(;", {
+        comments: "jsdoc",
+        clean: true,
+      }),
+    ).toThrow(/Failed to parse declaration\.d\.ts:/);
+  });
+});
+
+describe("transformSkeleton", () => {
+  it("replaces expression-bodied arrow functions with valid empty blocks across edge cases", () => {
+    const cases: readonly {
+      readonly name: string;
+      readonly filename: string;
+      readonly input: string;
+      readonly expected: string;
+    }[] = [
+      {
+        name: "simple expression body",
+        filename: "simple.ts",
+        input: "export const f = (x: number) => x + 1;",
+        expected: "export const f = (x: number) => {};",
+      },
+      {
+        name: "parenthesized object literal",
+        filename: "paren-obj.ts",
+        input: "export const f = () => ({ a: 1 });",
+        expected: "export const f = () => {};",
+      },
+      {
+        name: "double-parenthesized object literal",
+        filename: "double-paren-obj.ts",
+        input: "export const f = () => (({ a: 1 }));",
+        expected: "export const f = () => {};",
+      },
+      {
+        name: "async expression-bodied arrow",
+        filename: "async.ts",
+        input: "export const f = async () => await fetchData();",
+        expected: "export const f = async () => {};",
+      },
+      {
+        name: "TSX element expression body",
+        filename: "comp.tsx",
+        input: `export const Comp = () => <div className="a">hi</div>;`,
+        expected: "export const Comp = () => {};",
+      },
+      {
+        name: "as-const expression body",
+        filename: "as-const.ts",
+        input: "export const f = () => ({ a: 1 }) as const;",
+        expected: "export const f = () => {};",
+      },
+      {
+        name: "satisfies expression body",
+        filename: "satisfies.ts",
+        input: "export const f = () => ({ a: 1 }) satisfies Foo;",
+        expected: "export const f = () => {};",
+      },
+      {
+        name: "nested arrow functions",
+        filename: "nested.ts",
+        input: "export const f = (a: number) => (b: number) => a + b;",
+        expected: "export const f = (a: number) => {};",
+      },
+      {
+        name: "expression body with comment",
+        filename: "comment.ts",
+        input: "export const f = () => /* secret */ 42;",
+        expected: "export const f = () =>  {};",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const out = transformSkeleton(testCase.input, testCase.filename, {
+        comments: "jsdoc",
+        clean: true,
+        stripInternal: false,
+      });
+      expect(out, testCase.name).toBe(testCase.expected);
+      const reparsed = parseSync(testCase.filename, out);
+      expect(reparsed.errors, `${testCase.name} should reparse cleanly`).toHaveLength(0);
+    }
+  });
+
+  it("throws an error containing filename and parser message on syntax errors", () => {
+    expect(() =>
+      transformSkeleton("export function broken( { return 1; }", "src/broken.ts", {
+        comments: "jsdoc",
+        clean: true,
+        stripInternal: false,
+      }),
+    ).toThrow(/Failed to parse src\/broken\.ts: .+/);
   });
 });

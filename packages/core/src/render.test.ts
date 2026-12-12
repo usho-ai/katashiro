@@ -45,9 +45,18 @@ const fixtureResult: ExtractionResult = {
 describe("sanitizePackageFilename", () => {
   it("sanitizes scoped and unscoped package names", () => {
     expect(sanitizePackageFilename("@katashiro/core", "text")).toBe("katashiro__core.d.ts");
+    expect(sanitizePackageFilename("@katashiro/core", "text", "dts")).toBe("katashiro__core.d.ts");
+    expect(sanitizePackageFilename("@katashiro/core", "text", "skeleton")).toBe(
+      "katashiro__core.ts",
+    );
     expect(sanitizePackageFilename("@katashiro/core", "md")).toBe("katashiro__core.md");
+    expect(sanitizePackageFilename("@katashiro/core", "md", "skeleton")).toBe("katashiro__core.md");
     expect(sanitizePackageFilename("@katashiro/core", "json")).toBe("katashiro__core.json");
+    expect(sanitizePackageFilename("@katashiro/core", "json", "skeleton")).toBe(
+      "katashiro__core.json",
+    );
     expect(sanitizePackageFilename("plain-utils", "text")).toBe("plain-utils.d.ts");
+    expect(sanitizePackageFilename("plain-utils", "text", "skeleton")).toBe("plain-utils.ts");
   });
 });
 
@@ -170,6 +179,20 @@ describe("renderSignatures", () => {
       expect(out.files[0]?.content).toContain("# @katashiro/core");
       expect(out.files[1]?.filename).toBe("plain-utils.md");
       expect(out.files[1]?.content).toContain("# plain-utils");
+    }
+  });
+
+  it("uses .ts extension for split text output when emit is skeleton", () => {
+    const skeletonResult: ExtractionResult = {
+      ...fixtureResult,
+      scope: "all",
+      emit: "skeleton",
+    };
+
+    const out = renderSignatures(skeletonResult, { format: "text", layout: "split" });
+    expect(out.kind).toBe("split");
+    if (out.kind === "split") {
+      expect(out.files.map((f) => f.filename)).toEqual(["katashiro__core.ts", "plain-utils.ts"]);
     }
   });
 });

@@ -1,4 +1,5 @@
 import type {
+  EmitMode,
   ExtractionResult,
   OutputFormat,
   PackageExtractionResult,
@@ -7,10 +8,19 @@ import type {
   RenderOptions,
 } from "./types.ts";
 
-function formatExtension(format: OutputFormat): string {
+function formatExtension(format: OutputFormat, emit: EmitMode = "dts"): string {
   switch (format) {
     case "text":
-      return ".d.ts";
+      switch (emit) {
+        case "dts":
+          return ".d.ts";
+        case "skeleton":
+          return ".ts";
+        default: {
+          const _exhaustive: never = emit;
+          return _exhaustive;
+        }
+      }
     case "md":
       return ".md";
     case "json":
@@ -22,14 +32,18 @@ function formatExtension(format: OutputFormat): string {
   }
 }
 
-export function sanitizePackageFilename(packageName: string, format: OutputFormat): string {
+export function sanitizePackageFilename(
+  packageName: string,
+  format: OutputFormat,
+  emit: EmitMode = "dts",
+): string {
   const withoutAt = packageName.startsWith("@") ? packageName.slice(1) : packageName;
   const sanitized = withoutAt
     .replace(/\//g, "__")
     .replace(/[^A-Za-z0-9._-]/g, "_")
     .replace(/^\.+/, "");
   const base = sanitized.length > 0 ? sanitized : "package";
-  return `${base}${formatExtension(format)}`;
+  return `${base}${formatExtension(format, emit)}`;
 }
 
 function renderPackageText(pkg: PackageExtractionResult): string {
@@ -127,10 +141,10 @@ function renderSingle(result: ExtractionResult, format: OutputFormat): string {
 
 function renderSplit(result: ExtractionResult, format: OutputFormat): readonly RenderedFile[] {
   const usedFilenames = new Set<string>();
-  const ext = formatExtension(format);
+  const ext = formatExtension(format, result.emit);
 
   return result.packages.map((pkg) => {
-    const baseFilename = sanitizePackageFilename(pkg.packageName, format);
+    const baseFilename = sanitizePackageFilename(pkg.packageName, format, result.emit);
     let filename = baseFilename;
     let counter = 2;
     while (usedFilenames.has(filename.toLowerCase())) {
