@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/usho-ai/katashiro/compare/v0.1.0...v0.1.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **core:** strip expression arrow bodies, surface parse errors, use .ts for skeleton split, and update README ([#2](https://github.com/usho-ai/katashiro/issues/2)) ([13ee039](https://github.com/usho-ai/katashiro/commit/13ee03957a862840759f40368f0185f3c2bba5ec))
+
 ## 0.1.0 (2026-12-11)
 
 

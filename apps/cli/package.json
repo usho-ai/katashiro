@@ -1,6 +1,6 @@
 {
   "name": "@katashiro/cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Extract TypeScript declarations and syntax skeletons from any package or monorepo",
   "keywords": [
     "ast",
