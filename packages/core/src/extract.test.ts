@@ -577,7 +577,56 @@ describe("extractSignatures", () => {
         stripInternal: false,
         clean: true,
       }),
-    ).rejects.toThrow(/emit "skeleton" is only supported with scope "all"/);
+    ).rejects.toThrow(/emit "skeleton" is only supported with scope "all" or "exports"/);
+
+    await expect(
+      extractSignatures({
+        cwd: root,
+        scope: "exports",
+        emit: "dts",
+        comments: "jsdoc",
+        stripInternal: false,
+        clean: true,
+      }),
+    ).rejects.toThrow(/scope "exports" is only supported with emit "skeleton"/);
+  });
+
+  it("extracts only exported skeletons and omits files with zero exports in skeleton exports scope", async () => {
+    const root = await makeTempDir("sig-extract-skeleton-exports-");
+    await mkdir(path.join(root, "src"), { recursive: true });
+    await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "skel-exports" }));
+    await writeFile(
+      path.join(root, "src", "api.ts"),
+      [
+        `type Helper = string;`,
+        `type Unused = number;`,
+        `function secret() { return 1; }`,
+        `export function run(input: Helper): number { return secret() + input.length; }`,
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(root, "src", "internal-only.ts"),
+      `const localOnly = 123;\nfunction helperOnly() { return localOnly; }\n`,
+    );
+
+    const result = await extractSignatures({
+      cwd: root,
+      scope: "exports",
+      emit: "skeleton",
+      comments: "none",
+      stripInternal: false,
+      clean: true,
+    });
+
+    expect(result.scope).toBe("exports");
+    expect(result.emit).toBe("skeleton");
+    expect(result.warnings).toEqual([]);
+    expect(result.packages[0]?.files.map((f) => f.relativePath)).toEqual(["src/api.ts"]);
+    const content = result.packages[0]?.files[0]?.content ?? "";
+    expect(content).toContain("type Helper = string;");
+    expect(content).toContain("export function run(input: Helper): number {}");
+    expect(content).not.toContain("Unused");
+    expect(content).not.toContain("secret");
   });
 
   it("records a warning and skips unparseable files in skeleton mode", async () => {

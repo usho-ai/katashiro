@@ -41,30 +41,34 @@ katashiro --public --comments none --format json
 
 # Per-file syntax skeleton (comments stripped, JSON for tooling/LLMs)
 katashiro --emit skeleton --comments none --format json
+
+# Exported syntax skeleton only (unexported helpers/imports pruned)
+katashiro --emit skeleton --scope exports --comments none --format json
 ```
 
 ## Extraction contract
 
 - `dts` (`--emit dts`, default): declaration output produced by the TypeScript compiler, including inferred types.
 - `skeleton` (`--emit skeleton`): syntax-level skeleton produced by `oxc-parser` where function bodies (including expression-bodied arrows) and `static` blocks are replaced with `{}`. Default parameter values, class field initializers, and constant initializers remain as written; `skeleton` does not guarantee complete implementation hiding or type equivalence.
+- `--scope exports` (`--emit skeleton` only): keeps each file's `export` statements and the same-file declarations/imports referenced by their remaining syntax; does not resolve cross-file re-exports or guarantee type-checkability.
 - `--public` (`--scope public`): bundled `.d.ts` per package entry point.
 
 ## Options
 
-| Option                               | Default       | Description                                                                                                                                              |
-| ------------------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `[TARGETS...]`, `--pkg <name\|path>` | all packages  | Filter by package name or path (repeatable or comma-separated; pass `.` for only the current package)                                                    |
-| `--cwd <dir>`                        | current dir   | Starting directory; walks up to find the workspace root                                                                                                  |
-| `--scope <all\|public\|used>`        | `all`         | `all` source files, `public` bundled entry points, or `used` exports imported by workspace consumers (`--public` = `--scope public`)                     |
-| `--used-by <name\|path>`             | all consumers | Restrict `--scope used` to specific consumers (repeatable or comma-separated; implies `--scope used`, conflicts with `--public` / `--scope all\|public`) |
-| `--emit <dts\|skeleton>`             | `dts`         | Compiler `.d.ts` output (`dts`) or `oxc-parser` syntax skeleton (`skeleton`, requires `--scope all`)                                                     |
-| `--comments <all\|jsdoc\|none>`      | `jsdoc`       | Comment preservation mode                                                                                                                                |
-| `--strip-internal`                   | `false`       | Drop `@internal` declarations                                                                                                                            |
-| `--[no-]clean`                       | `true`        | Strip triple-slash directives, empty `export {};`, and extra blank lines                                                                                 |
-| `--layout <single\|split>`           | `single`      | Single output or one file per package (`--split` = `--layout split`, requires `-o <dir>`)                                                                |
-| `--format <text\|md\|json>`          | `text`        | Output format                                                                                                                                            |
-| `-o, --out <path>`                   | stdout        | Output file (`single`) or directory (`split`)                                                                                                            |
-| `--compiler <path>`                  | auto          | Explicit `tsc` / `tsgo` binary (auto prefers nearest `tsgo`, then `tsc`; ignored in `skeleton` mode)                                                     |
+| Option                                 | Default       | Description                                                                                                                                                                                          |
+| -------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[TARGETS...]`, `--pkg <name\|path>`   | all packages  | Filter by package name or path (repeatable or comma-separated; pass `.` for only the current package)                                                                                                |
+| `--cwd <dir>`                          | current dir   | Starting directory; walks up to find the workspace root                                                                                                                                              |
+| `--scope <all\|exports\|public\|used>` | `all`         | `all` source files, `exports` per-file exported skeletons (`--emit skeleton` only), `public` bundled entry points, or `used` exports imported by workspace consumers (`--public` = `--scope public`) |
+| `--used-by <name\|path>`               | all consumers | Restrict `--scope used` to specific consumers (repeatable or comma-separated; implies `--scope used`, conflicts with `--public` / `--scope all\|exports\|public`)                                    |
+| `--emit <dts\|skeleton>`               | `dts`         | Compiler `.d.ts` output (`dts`) or `oxc-parser` syntax skeleton (`skeleton`, supports `--scope all\|exports`)                                                                                        |
+| `--comments <all\|jsdoc\|none>`        | `jsdoc`       | Comment preservation mode                                                                                                                                                                            |
+| `--strip-internal`                     | `false`       | Drop `@internal` declarations                                                                                                                                                                        |
+| `--[no-]clean`                         | `true`        | Strip triple-slash directives, empty `export {};`, and extra blank lines                                                                                                                             |
+| `--layout <single\|split>`             | `single`      | Single output or one file per package (`--split` = `--layout split`, requires `-o <dir>`)                                                                                                            |
+| `--format <text\|md\|json>`            | `text`        | Output format                                                                                                                                                                                        |
+| `-o, --out <path>`                     | stdout        | Output file (`single`) or directory (`split`)                                                                                                                                                        |
+| `--compiler <path>`                    | auto          | Explicit `tsc` / `tsgo` binary (auto prefers nearest `tsgo`, then `tsc`; ignored in `skeleton` mode)                                                                                                 |
 
 ## Packages
 

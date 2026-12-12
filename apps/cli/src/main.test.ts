@@ -208,6 +208,49 @@ describe("katashiro CLI", () => {
     expect(zeroUsage.exitCode).toBe(0);
   });
 
+  it("supports --emit skeleton --scope exports and exits 0 on zero-export packages", async () => {
+    const root = await makeFixtureRepo();
+    const res = await runTestCommand(main, [
+      "--cwd",
+      root,
+      "--emit",
+      "skeleton",
+      "--scope",
+      "exports",
+    ]);
+    expect(res.exitCode).toBe(0);
+    const textOutput = res.events
+      .filter((e) => e.type === "output" && e.kind === "text")
+      .map((e) => (e.type === "output" && e.kind === "text" ? e.text : ""))
+      .join("");
+    expect(textOutput).toContain("export function add(a: number, b: number): number {}");
+    expect(textOutput).not.toContain(`import { secretHelper }`);
+
+    const emptyRoot = await mkdtemp(path.join(os.tmpdir(), "sig-cli-no-exports-"));
+    tempDirs.push(emptyRoot);
+    await mkdir(path.join(emptyRoot, "src"), { recursive: true });
+    await writeFile(path.join(emptyRoot, "package.json"), JSON.stringify({ name: "no-exports" }));
+    await writeFile(
+      path.join(emptyRoot, "src", "internal.ts"),
+      `const x = 1;\nfunction local() { return x; }\n`,
+    );
+
+    const emptyRes = await runTestCommand(main, [
+      "--cwd",
+      emptyRoot,
+      "--emit",
+      "skeleton",
+      "--scope",
+      "exports",
+    ]);
+    expect(emptyRes.exitCode).toBe(0);
+    const emptyText = emptyRes.events
+      .filter((e) => e.type === "output" && e.kind === "text")
+      .map((e) => (e.type === "output" && e.kind === "text" ? e.text : ""))
+      .join("");
+    expect(emptyText).toBe("");
+  });
+
   it("rejects conflicting flags with exit code 2", async () => {
     const root = await makeFixtureRepo();
     const invalidCombos: string[][] = [
@@ -216,6 +259,8 @@ describe("katashiro CLI", () => {
       ["--cwd", root, "--used-by", "@demo/math", "--scope", "public"],
       ["--cwd", root, "--emit", "skeleton", "--public"],
       ["--cwd", root, "--emit", "skeleton", "--used-by", "@demo/math"],
+      ["--cwd", root, "--scope", "exports"],
+      ["--cwd", root, "--emit", "dts", "--scope", "exports"],
       ["--cwd", root, "--split", "--layout", "single", "-o", path.join(root, "out")],
     ];
 
