@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/usho-ai/katashiro/compare/v0.2.0...v0.3.0) (2026-12-12)
+
+
+### Features
+
+* **core,cli:** add JSON declaration index and skeleton source anchors ([#6](https://github.com/usho-ai/katashiro/issues/6)) ([8d75ec1](https://github.com/usho-ai/katashiro/commit/8d75ec1c032ed397ff9a5217c83bb860a6910295))
+
 ## [0.2.0](https://github.com/usho-ai/katashiro/compare/v0.1.1...v0.2.0) (2026-12-12)
 
 
