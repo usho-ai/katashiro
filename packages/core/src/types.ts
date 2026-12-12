@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const extractionScopeSchema = z.enum(["all", "public", "used"]);
+export const extractionScopeSchema = z.enum(["all", "exports", "public", "used"]);
 export type ExtractionScope = z.infer<typeof extractionScopeSchema>;
 
 export const emitModeSchema = z.enum(["dts", "skeleton"]);
@@ -102,6 +102,7 @@ export interface TransformOptions {
 
 export interface SkeletonTransformOptions extends TransformOptions {
   readonly stripInternal?: boolean;
+  readonly exportsOnly?: boolean;
 }
 
 export interface RenderOptions {

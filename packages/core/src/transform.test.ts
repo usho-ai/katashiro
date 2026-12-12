@@ -184,4 +184,228 @@ describe("transformSkeleton", () => {
       }),
     ).toThrow(/Failed to parse src\/broken\.ts: .+/);
   });
+
+  describe("exportsOnly", () => {
+    function runExportsOnly(
+      source: string,
+      options: {
+        readonly filename?: string;
+        readonly comments?: "all" | "jsdoc" | "none";
+        readonly stripInternal?: boolean;
+      } = {},
+    ): string {
+      const filename = options.filename ?? "sample.ts";
+      const out = transformSkeleton(source, filename, {
+        comments: options.comments ?? "jsdoc",
+        clean: true,
+        stripInternal: options.stripInternal ?? false,
+        exportsOnly: true,
+      });
+      if (out.length > 0) {
+        const reparsed = parseSync(filename, out);
+        expect(reparsed.errors, `output should reparse cleanly:\n${out}`).toHaveLength(0);
+      }
+      return out;
+    }
+
+    it("drops unexported helpers, local constants, and unused types", () => {
+      const out = runExportsOnly(
+        [
+          `/** Private helper */`,
+          `function helper(x: number): number { return x + 1; }`,
+          `const SECRET = 42;`,
+          `type UnusedType = string;`,
+          `/** Public API */`,
+          `export function greet(name: string): string {`,
+          `  return helper(SECRET) + name;`,
+          `}`,
+        ].join("\n"),
+      );
+
+      expect(out).not.toContain("helper");
+      expect(out).not.toContain("Private helper");
+      expect(out).not.toContain("SECRET");
+      expect(out).not.toContain("UnusedType");
+      expect(out).toContain("/** Public API */");
+      expect(out).toContain("export function greet(name: string): string {}");
+    });
+
+    it("keeps transitive type and value dependencies", () => {
+      const out = runExportsOnly(
+        [
+          `import { makeSchema, unusedImport } from "schema-lib";`,
+          `enum Status { Active = 1, Inactive = 2 }`,
+          `interface Deep { status: Status; }`,
+          `type Middle = Deep;`,
+          `type Unused = number;`,
+          `const schema = makeSchema();`,
+          `class Base {}`,
+          `const key: unique symbol = Symbol();`,
+          `const defaults = { retries: 3 };`,
+          `export type Input = typeof schema;`,
+          `export interface Output { data: Middle; }`,
+          `export class Client extends Base {`,
+          `  [key](): void { console.log("hi"); }`,
+          `}`,
+          `export const config = defaults;`,
+        ].join("\n"),
+      );
+
+      expect(out).toContain(`import { makeSchema } from "schema-lib";`);
+      expect(out).not.toContain("unusedImport");
+      expect(out).toContain("enum Status");
+      expect(out).toContain("interface Deep");
+      expect(out).toContain("type Middle = Deep;");
+      expect(out).not.toContain("type Unused");
+      expect(out).toContain("const schema = makeSchema();");
+      expect(out).toContain("class Base {}");
+      expect(out).toContain("const key: unique symbol = Symbol();");
+      expect(out).toContain("const defaults = { retries: 3 };");
+      expect(out).toContain("export type Input = typeof schema;");
+      expect(out).toContain("export class Client extends Base");
+      expect(out).toContain("[key](): void {}");
+      expect(out).toContain("export const config = defaults;");
+    });
+
+    it("keeps post-hoc exports with multiple aliases", () => {
+      const out = runExportsOnly(
+        [
+          `function foo(n: number): number { return n; }`,
+          `function unused(): void {}`,
+          `export { foo as bar, foo as baz };`,
+        ].join("\n"),
+      );
+
+      expect(out).toContain("function foo(n: number): number {}");
+      expect(out).toContain("export { foo as bar, foo as baz };");
+      expect(out).not.toContain("unused");
+    });
+
+    it("prunes unused declarators in multi-declarator VariableDeclaration", () => {
+      const out = runExportsOnly(
+        [
+          `const a = 1, b = secret();`,
+          `const c = secret2(), d = 2, e = secret3();`,
+          `export { a, d };`,
+          `export const x = 1, y = 2;`,
+        ].join("\n"),
+      );
+
+      expect(out).toContain("const a = 1;");
+      expect(out).toContain("const d = 2;");
+      expect(out).toContain("export const x = 1, y = 2;");
+      expect(out).not.toContain("secret");
+      expect(out).not.toContain("b =");
+      expect(out).not.toContain("c =");
+      expect(out).not.toContain("e =");
+    });
+
+    it("trims unused import specifiers and drops unused or side-effect imports", () => {
+      const out = runExportsOnly(
+        [
+          `import "./polyfill";`,
+          `import { CompletelyUnused } from "dead";`,
+          `import { Used, Unused } from "x";`,
+          `import type { TypeUsed, TypeUnused } from "y";`,
+          `import DefaultUsed, { UnusedNamed } from "z";`,
+          `import UnusedDefault, { UsedNamed } from "w";`,
+          `export const val: TypeUsed = Used(DefaultUsed, UsedNamed);`,
+        ].join("\n"),
+      );
+
+      expect(out).not.toContain("polyfill");
+      expect(out).not.toContain("CompletelyUnused");
+      expect(out).not.toContain("Unused");
+      expect(out).toContain(`import { Used } from "x";`);
+      expect(out).toContain(`import type { TypeUsed } from "y";`);
+      expect(out).toContain(`import DefaultUsed from "z";`);
+      expect(out).toContain(`import { UsedNamed } from "w";`);
+    });
+
+    it("preserves default exports, re-exports, export=, and ambient module/global augmentations", () => {
+      const defaultLiteral = runExportsOnly(`const dead = 1;\nexport default 42;`);
+      expect(defaultLiteral).toBe("export default 42;");
+
+      const defaultArrow = runExportsOnly(`const dead = 1;\nexport default () => 1;`);
+      expect(defaultArrow).toBe("export default () => {};");
+
+      const reExports = runExportsOnly(
+        [`const dead = 1;`, `export * from "./a";`, `export * as ns from "./b";`].join("\n"),
+      );
+      expect(reExports).toBe(`export * from "./a";\nexport * as ns from "./b";`);
+
+      const exportAssign = runExportsOnly(
+        [`function foo(): number { return 1; }`, `function dead(): void {}`, `export = foo;`].join(
+          "\n",
+        ),
+      );
+      expect(exportAssign).toContain("function foo(): number {}");
+      expect(exportAssign).toContain("export = foo;");
+      expect(exportAssign).not.toContain("dead");
+
+      const ambient = runExportsOnly(
+        [
+          `type Extra = string;`,
+          `type Dead = number;`,
+          `declare module "foo" {`,
+          `  interface Bar { extra: Extra; }`,
+          `}`,
+          `declare global {`,
+          `  interface Window { __app?: Extra; }`,
+          `}`,
+        ].join("\n"),
+      );
+      expect(ambient).toContain("type Extra = string;");
+      expect(ambient).toContain(`declare module "foo"`);
+      expect(ambient).toContain("declare global");
+      expect(ambient).not.toContain("Dead");
+    });
+
+    it("prioritizes stripInternal over exportsOnly for both exported and referenced internal items", () => {
+      const internalExportOnly = runExportsOnly(
+        [
+          `type Helper = string;`,
+          `/** @internal */`,
+          `export function hidden(x: Helper): void {}`,
+        ].join("\n"),
+        { stripInternal: true },
+      );
+      expect(internalExportOnly).toBe("");
+
+      const internalDep = runExportsOnly(
+        [
+          `/** @internal */`,
+          `type SecretType = string;`,
+          `export type PublicAlias = SecretType;`,
+        ].join("\n"),
+        { stripInternal: true },
+      );
+      expect(internalDep).not.toContain("type SecretType");
+      expect(internalDep).toBe("export type PublicAlias = SecretType;");
+    });
+
+    it("does not retain shadowed identifiers or non-computed property names", () => {
+      const out = runExportsOnly(
+        [
+          `type T = string;`,
+          `const x = secret();`,
+          `const foo = secret2();`,
+          `export function f<T>(x: number): T { return x as unknown as T; }`,
+          `export interface Opts { foo: number; }`,
+        ].join("\n"),
+      );
+
+      expect(out).not.toContain("type T = string");
+      expect(out).not.toContain("secret");
+      expect(out).toContain("export function f<T>(x: number): T {}");
+      expect(out).toContain("export interface Opts { foo: number; }");
+    });
+
+    it("returns empty string when file has no exports", () => {
+      const out = runExportsOnly(
+        [`/** Some JSDoc */`, `const x = 1;`, `function helper() { return x; }`].join("\n"),
+      );
+      expect(out).toBe("");
+    });
+  });
 });

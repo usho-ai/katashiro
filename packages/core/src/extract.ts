@@ -541,7 +541,11 @@ async function extractPackageSkeleton(
         comments: options.comments,
         clean: options.clean,
         stripInternal: options.stripInternal,
+        exportsOnly: options.scope === "exports",
       });
+      if (options.scope === "exports" && content.length === 0) {
+        continue;
+      }
       files.push({
         relativePath,
         content,
@@ -785,9 +789,9 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
   const emit = options.emit ?? "dts";
 
   if (emit === "skeleton") {
-    if (options.scope !== "all") {
+    if (options.scope !== "all" && options.scope !== "exports") {
       throw new Error(
-        `emit "skeleton" is only supported with scope "all" (got "${options.scope}")`,
+        `emit "skeleton" is only supported with scope "all" or "exports" (got "${options.scope}")`,
       );
     }
     if (options.usedBy && options.usedBy.length > 0) {
@@ -817,6 +821,10 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
       packages,
       warnings,
     };
+  }
+
+  if (options.scope === "exports") {
+    throw new Error(`scope "exports" is only supported with emit "skeleton"`);
   }
 
   const allWorkspacePackages = await discoverPackages({ cwd: requestedCwd });

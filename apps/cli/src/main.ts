@@ -114,8 +114,12 @@ export const main = defineCommand({
         ? "used"
         : (args.scope ?? "all");
 
-    if (args.emit === "skeleton" && scope !== "all") {
+    if (args.emit === "skeleton" && scope !== "all" && scope !== "exports") {
       logger.error(`--emit skeleton cannot be combined with --scope ${scope}`);
+      return 2;
+    }
+    if (args.emit === "dts" && scope === "exports") {
+      logger.error("--scope exports is only supported with --emit skeleton");
       return 2;
     }
 
@@ -154,14 +158,15 @@ export const main = defineCommand({
     }
 
     const emittedAnyFile = result.packages.some((pkg) => pkg.files.length > 0);
-    const hasCompilerFailure = result.warnings.some((warning) =>
-      warning.includes("emitted no declarations"),
+    const hasFailureWarning = result.warnings.some(
+      (warning) =>
+        warning.includes("emitted no declarations") || warning.includes("failed to parse"),
     );
     if (
       result.packages.length > 0 &&
       !emittedAnyFile &&
       result.warnings.length > 0 &&
-      (scope !== "used" || hasCompilerFailure)
+      ((scope !== "used" && scope !== "exports") || hasFailureWarning)
     ) {
       logger.error("No declarations were extracted due to compiler or configuration errors");
       return 1;

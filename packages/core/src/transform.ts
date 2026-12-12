@@ -1,5 +1,6 @@
 import { parseSync } from "oxc-parser";
 
+import { collectExportsOnlyEdits } from "./skeleton-exports.ts";
 import type { CommentMode, SkeletonTransformOptions, TransformOptions } from "./types.ts";
 
 interface TextEdit {
@@ -217,9 +218,14 @@ export function transformSkeleton(
   const parsed = parseSync(filename, normalized);
   assertParsedWithoutErrors(filename, parsed.errors);
   const edits: TextEdit[] = [];
+  const strippedInternalIndices = new Set<number>();
 
   if (options.stripInternal) {
-    for (const stmt of parsed.program.body) {
+    for (let i = 0; i < parsed.program.body.length; i += 1) {
+      const stmt = parsed.program.body[i];
+      if (stmt === undefined) {
+        continue;
+      }
       let leadingComment = null;
       for (const comment of parsed.comments) {
         if (comment.end <= stmt.start) {
@@ -237,10 +243,25 @@ export function transformSkeleton(
           INTERNAL_TAG_RE.test(rawComment) &&
           between.trim().length === 0
         ) {
+          strippedInternalIndices.add(i);
           edits.push(expandSpanToFullLineIfAlone(normalized, leadingComment.start, stmt.end));
         }
       }
     }
+  }
+
+  if (options.exportsOnly) {
+    const exportsResult = collectExportsOnlyEdits(
+      parsed.program.body,
+      parsed.comments,
+      normalized,
+      strippedInternalIndices,
+      expandSpanToFullLineIfAlone,
+    );
+    if (!exportsResult.hasExports) {
+      return "";
+    }
+    edits.push(...exportsResult.edits);
   }
 
   collectSkeletonBodyEdits(parsed.program, edits);
