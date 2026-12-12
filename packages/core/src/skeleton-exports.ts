@@ -7,6 +7,35 @@ export interface SkeletonTextEdit {
 }
 
 type AstNode = Record<string, unknown>;
+type RefNamespace = "value" | "type";
+
+interface ShadowScope {
+  readonly values: ReadonlySet<string>;
+  readonly types: ReadonlySet<string>;
+}
+
+interface RefBuckets {
+  readonly values: Set<string>;
+  readonly types: Set<string>;
+}
+
+interface BindingBuckets {
+  readonly values: Set<string>;
+  readonly types: Set<string>;
+}
+
+const EMPTY_SCOPE: ShadowScope = {
+  values: new Set(),
+  types: new Set(),
+};
+
+function createRefBuckets(): RefBuckets {
+  return { values: new Set(), types: new Set() };
+}
+
+function createBindingBuckets(): BindingBuckets {
+  return { values: new Set(), types: new Set() };
+}
 
 function isAstNode(value: unknown): value is AstNode {
   return (
@@ -81,32 +110,49 @@ function collectPatternBindingNames(pattern: unknown, names: Set<string>): void 
   }
 }
 
+function withShadowedTypes(scope: ShadowScope, names: Iterable<string>): ShadowScope {
+  const types = new Set(scope.types);
+  for (const name of names) {
+    types.add(name);
+  }
+  return { values: scope.values, types };
+}
+
+function withShadowedValues(scope: ShadowScope, names: Iterable<string>): ShadowScope {
+  const values = new Set(scope.values);
+  for (const name of names) {
+    values.add(name);
+  }
+  return { values, types: scope.types };
+}
+
 function addTypeParametersToScope(
   typeParameters: unknown,
-  outerShadowed: ReadonlySet<string>,
-  refs: Set<string>,
-): Set<string> {
-  const nextShadowed = new Set(outerShadowed);
+  outerScope: ShadowScope,
+  refs: RefBuckets,
+): ShadowScope {
   if (!isAstNode(typeParameters) || !Array.isArray(typeParameters.params)) {
-    return nextShadowed;
+    return outerScope;
   }
+  const typeParamNames: string[] = [];
   for (const param of typeParameters.params) {
     if (!isAstNode(param) || param.type !== "TSTypeParameter") {
       continue;
     }
     const name = getIdentifierName(param.name);
     if (name !== null) {
-      nextShadowed.add(name);
+      typeParamNames.push(name);
     }
   }
+  const nextScope = withShadowedTypes(outerScope, typeParamNames);
   for (const param of typeParameters.params) {
     if (!isAstNode(param) || param.type !== "TSTypeParameter") {
       continue;
     }
-    collectReferencedIdentifiers(param.constraint, nextShadowed, refs);
-    collectReferencedIdentifiers(param.default, nextShadowed, refs);
+    collectReferencedIdentifiers(param.constraint, nextScope, "type", refs);
+    collectReferencedIdentifiers(param.default, nextScope, "type", refs);
   }
-  return nextShadowed;
+  return nextScope;
 }
 
 function collectInferTypeParamNames(node: unknown, names: Set<string>): void {
@@ -132,38 +178,34 @@ function collectInferTypeParamNames(node: unknown, names: Set<string>): void {
   }
 }
 
-function collectPatternReferences(
-  pattern: unknown,
-  shadowed: ReadonlySet<string>,
-  refs: Set<string>,
-): void {
+function collectPatternReferences(pattern: unknown, scope: ShadowScope, refs: RefBuckets): void {
   if (!isAstNode(pattern)) {
     return;
   }
-  collectReferencedIdentifiers(pattern.decorators, shadowed, refs);
+  collectReferencedIdentifiers(pattern.decorators, scope, "value", refs);
   switch (pattern.type) {
     case "Identifier": {
-      collectReferencedIdentifiers(pattern.typeAnnotation, shadowed, refs);
+      collectReferencedIdentifiers(pattern.typeAnnotation, scope, "type", refs);
       return;
     }
     case "AssignmentPattern": {
-      collectPatternReferences(pattern.left, shadowed, refs);
-      collectReferencedIdentifiers(pattern.right, shadowed, refs);
-      collectReferencedIdentifiers(pattern.typeAnnotation, shadowed, refs);
+      collectPatternReferences(pattern.left, scope, refs);
+      collectReferencedIdentifiers(pattern.right, scope, "value", refs);
+      collectReferencedIdentifiers(pattern.typeAnnotation, scope, "type", refs);
       return;
     }
     case "RestElement": {
-      collectPatternReferences(pattern.argument, shadowed, refs);
-      collectReferencedIdentifiers(pattern.typeAnnotation, shadowed, refs);
+      collectPatternReferences(pattern.argument, scope, refs);
+      collectReferencedIdentifiers(pattern.typeAnnotation, scope, "type", refs);
       return;
     }
     case "ArrayPattern": {
       if (Array.isArray(pattern.elements)) {
         for (const el of pattern.elements) {
-          collectPatternReferences(el, shadowed, refs);
+          collectPatternReferences(el, scope, refs);
         }
       }
-      collectReferencedIdentifiers(pattern.typeAnnotation, shadowed, refs);
+      collectReferencedIdentifiers(pattern.typeAnnotation, scope, "type", refs);
       return;
     }
     case "ObjectPattern": {
@@ -173,50 +215,54 @@ function collectPatternReferences(
             continue;
           }
           if (prop.type === "RestElement") {
-            collectPatternReferences(prop, shadowed, refs);
+            collectPatternReferences(prop, scope, refs);
           } else if (prop.type === "Property") {
             if (prop.computed === true) {
-              collectReferencedIdentifiers(prop.key, shadowed, refs);
+              collectReferencedIdentifiers(prop.key, scope, "value", refs);
             }
-            collectPatternReferences(prop.value, shadowed, refs);
+            collectPatternReferences(prop.value, scope, refs);
           }
         }
       }
-      collectReferencedIdentifiers(pattern.typeAnnotation, shadowed, refs);
+      collectReferencedIdentifiers(pattern.typeAnnotation, scope, "type", refs);
       return;
     }
     case "TSParameterProperty": {
-      collectPatternReferences(pattern.parameter, shadowed, refs);
+      collectPatternReferences(pattern.parameter, scope, refs);
       return;
     }
     default: {
-      collectReferencedIdentifiers(pattern, shadowed, refs);
+      collectReferencedIdentifiers(pattern, scope, "value", refs);
     }
   }
 }
 
 function collectFunctionLikeReferences(
   node: AstNode,
-  outerShadowed: ReadonlySet<string>,
-  refs: Set<string>,
+  outerScope: ShadowScope,
+  refs: RefBuckets,
 ): void {
-  collectReferencedIdentifiers(node.decorators, outerShadowed, refs);
-  const fnShadowed = addTypeParametersToScope(node.typeParameters, outerShadowed, refs);
+  collectReferencedIdentifiers(node.decorators, outerScope, "value", refs);
+  let fnScope = addTypeParametersToScope(node.typeParameters, outerScope, refs);
   const selfName = getIdentifierName(node.id);
   if (selfName !== null) {
-    fnShadowed.add(selfName);
+    fnScope = withShadowedValues(fnScope, [selfName]);
   }
 
   const params = Array.isArray(node.params) ? node.params : [];
   for (const param of params) {
-    collectPatternReferences(param, fnShadowed, refs);
-    collectPatternBindingNames(param, fnShadowed);
+    collectPatternReferences(param, fnScope, refs);
+    const paramNames = new Set<string>();
+    collectPatternBindingNames(param, paramNames);
+    if (paramNames.size > 0) {
+      fnScope = withShadowedValues(fnScope, paramNames);
+    }
   }
-  collectReferencedIdentifiers(node.returnType, fnShadowed, refs);
+  collectReferencedIdentifiers(node.returnType, fnScope, "type", refs);
 }
 
-function collectDirectBlockDeclaredNames(stmts: readonly unknown[]): Set<string> {
-  const names = new Set<string>();
+function collectDirectBlockDeclarations(stmts: readonly unknown[]): BindingBuckets {
+  const buckets = createBindingBuckets();
   for (const rawStmt of stmts) {
     if (!isAstNode(rawStmt)) {
       continue;
@@ -227,21 +273,28 @@ function collectDirectBlockDeclaredNames(stmts: readonly unknown[]): Set<string>
         : rawStmt;
     switch (stmt.type) {
       case "FunctionDeclaration":
-      case "ClassDeclaration":
-      case "TSTypeAliasDeclaration":
-      case "TSInterfaceDeclaration":
-      case "TSEnumDeclaration":
       case "TSDeclareFunction": {
         const name = getIdentifierName(stmt.id);
         if (name !== null) {
-          names.add(name);
+          buckets.values.add(name);
         }
         break;
       }
+      case "TSTypeAliasDeclaration":
+      case "TSInterfaceDeclaration": {
+        const name = getIdentifierName(stmt.id);
+        if (name !== null) {
+          buckets.types.add(name);
+        }
+        break;
+      }
+      case "ClassDeclaration":
+      case "TSEnumDeclaration":
       case "TSModuleDeclaration": {
         const name = getIdentifierName(stmt.id);
         if (name !== null) {
-          names.add(name);
+          buckets.values.add(name);
+          buckets.types.add(name);
         }
         break;
       }
@@ -249,7 +302,7 @@ function collectDirectBlockDeclaredNames(stmts: readonly unknown[]): Set<string>
         if (Array.isArray(stmt.declarations)) {
           for (const decl of stmt.declarations) {
             if (isAstNode(decl)) {
-              collectPatternBindingNames(decl.id, names);
+              collectPatternBindingNames(decl.id, buckets.values);
             }
           }
         }
@@ -259,14 +312,25 @@ function collectDirectBlockDeclaredNames(stmts: readonly unknown[]): Set<string>
         break;
     }
   }
-  return names;
+  return buckets;
 }
 
-function collectJsxNameReference(
-  node: unknown,
-  shadowed: ReadonlySet<string>,
-  refs: Set<string>,
-): void {
+function collectJsxMemberRootReference(node: unknown, scope: ShadowScope, refs: RefBuckets): void {
+  if (!isAstNode(node)) {
+    return;
+  }
+  if (node.type === "JSXIdentifier" && typeof node.name === "string") {
+    if (!scope.values.has(node.name)) {
+      refs.values.add(node.name);
+    }
+    return;
+  }
+  if (node.type === "JSXMemberExpression") {
+    collectJsxMemberRootReference(node.object, scope, refs);
+  }
+}
+
+function collectJsxNameReference(node: unknown, scope: ShadowScope, refs: RefBuckets): void {
   if (!isAstNode(node)) {
     return;
   }
@@ -275,25 +339,26 @@ function collectJsxNameReference(
     if (
       first !== undefined &&
       (first === "_" || first === "$" || (first >= "A" && first <= "Z")) &&
-      !shadowed.has(node.name)
+      !scope.values.has(node.name)
     ) {
-      refs.add(node.name);
+      refs.values.add(node.name);
     }
     return;
   }
   if (node.type === "JSXMemberExpression") {
-    collectJsxNameReference(node.object, shadowed, refs);
+    collectJsxMemberRootReference(node.object, scope, refs);
   }
 }
 
 function collectReferencedIdentifiers(
   node: unknown,
-  shadowed: ReadonlySet<string>,
-  refs: Set<string>,
+  scope: ShadowScope,
+  ns: RefNamespace,
+  refs: RefBuckets,
 ): void {
   if (Array.isArray(node)) {
     for (const item of node) {
-      collectReferencedIdentifiers(item, shadowed, refs);
+      collectReferencedIdentifiers(item, scope, ns, refs);
     }
     return;
   }
@@ -309,9 +374,52 @@ function collectReferencedIdentifiers(
       return;
 
     case "Identifier": {
-      if (typeof node.name === "string" && !shadowed.has(node.name)) {
-        refs.add(node.name);
+      if (typeof node.name === "string") {
+        if (ns === "type") {
+          if (!scope.types.has(node.name)) {
+            refs.types.add(node.name);
+          }
+        } else if (!scope.values.has(node.name)) {
+          refs.values.add(node.name);
+        }
       }
+      return;
+    }
+
+    case "TSTypeAnnotation": {
+      collectReferencedIdentifiers(node.typeAnnotation, scope, "type", refs);
+      return;
+    }
+
+    case "TSTypeParameterInstantiation": {
+      collectReferencedIdentifiers(node.params, scope, "type", refs);
+      return;
+    }
+
+    case "TSTypeReference": {
+      collectReferencedIdentifiers(node.typeName, scope, "type", refs);
+      collectReferencedIdentifiers(node.typeArguments, scope, "type", refs);
+      return;
+    }
+
+    case "TSTypeQuery": {
+      collectReferencedIdentifiers(node.exprName, scope, "value", refs);
+      collectReferencedIdentifiers(node.typeArguments, scope, "type", refs);
+      return;
+    }
+
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+    case "TSTypeAssertion": {
+      collectReferencedIdentifiers(node.expression, scope, "value", refs);
+      collectReferencedIdentifiers(node.typeAnnotation, scope, "type", refs);
+      return;
+    }
+
+    case "TSClassImplements":
+    case "TSInterfaceHeritage": {
+      collectReferencedIdentifiers(node.expression, scope, "type", refs);
+      collectReferencedIdentifiers(node.typeArguments, scope, "type", refs);
       return;
     }
 
@@ -323,90 +431,94 @@ function collectReferencedIdentifiers(
     case "TSConstructorType":
     case "TSCallSignatureDeclaration":
     case "TSConstructSignatureDeclaration": {
-      collectFunctionLikeReferences(node, shadowed, refs);
+      collectFunctionLikeReferences(node, scope, refs);
       return;
     }
 
     case "TSTypeAliasDeclaration": {
-      const nextShadowed = addTypeParametersToScope(node.typeParameters, shadowed, refs);
-      collectReferencedIdentifiers(node.typeAnnotation, nextShadowed, refs);
+      const nextScope = addTypeParametersToScope(node.typeParameters, scope, refs);
+      collectReferencedIdentifiers(node.typeAnnotation, nextScope, "type", refs);
       return;
     }
 
     case "TSInterfaceDeclaration": {
-      const nextShadowed = addTypeParametersToScope(node.typeParameters, shadowed, refs);
-      collectReferencedIdentifiers(node.extends, nextShadowed, refs);
-      collectReferencedIdentifiers(node.body, nextShadowed, refs);
+      const nextScope = addTypeParametersToScope(node.typeParameters, scope, refs);
+      collectReferencedIdentifiers(node.extends, nextScope, "type", refs);
+      collectReferencedIdentifiers(node.body, nextScope, "type", refs);
       return;
     }
 
     case "ClassDeclaration":
     case "ClassExpression": {
-      collectReferencedIdentifiers(node.decorators, shadowed, refs);
-      const nextShadowed = addTypeParametersToScope(node.typeParameters, shadowed, refs);
+      collectReferencedIdentifiers(node.decorators, scope, "value", refs);
+      let nextScope = addTypeParametersToScope(node.typeParameters, scope, refs);
       const selfName = getIdentifierName(node.id);
       if (selfName !== null) {
-        nextShadowed.add(selfName);
+        nextScope = {
+          values: new Set([...nextScope.values, selfName]),
+          types: new Set([...nextScope.types, selfName]),
+        };
       }
-      collectReferencedIdentifiers(node.superClass, nextShadowed, refs);
-      collectReferencedIdentifiers(node.superTypeArguments, nextShadowed, refs);
-      collectReferencedIdentifiers(node.implements, nextShadowed, refs);
-      collectReferencedIdentifiers(node.body, nextShadowed, refs);
+      collectReferencedIdentifiers(node.superClass, nextScope, "value", refs);
+      collectReferencedIdentifiers(node.superTypeArguments, nextScope, "type", refs);
+      collectReferencedIdentifiers(node.implements, nextScope, "type", refs);
+      collectReferencedIdentifiers(node.body, nextScope, "value", refs);
       return;
     }
 
     case "TSEnumDeclaration": {
-      collectReferencedIdentifiers(node.body, shadowed, refs);
+      collectReferencedIdentifiers(node.body, scope, "value", refs);
       return;
     }
 
     case "TSEnumMember": {
       if (node.computed === true) {
-        collectReferencedIdentifiers(node.id, shadowed, refs);
+        collectReferencedIdentifiers(node.id, scope, "value", refs);
       }
-      collectReferencedIdentifiers(node.initializer, shadowed, refs);
+      collectReferencedIdentifiers(node.initializer, scope, "value", refs);
       return;
     }
 
     case "TSModuleDeclaration": {
-      collectReferencedIdentifiers(node.body, shadowed, refs);
+      collectReferencedIdentifiers(node.body, scope, "value", refs);
       return;
     }
 
     case "TSModuleBlock": {
       const stmts = Array.isArray(node.body) ? node.body : [];
-      const blockShadowed = new Set(shadowed);
-      for (const name of collectDirectBlockDeclaredNames(stmts)) {
-        blockShadowed.add(name);
-      }
-      collectReferencedIdentifiers(stmts, blockShadowed, refs);
+      const localDecls = collectDirectBlockDeclarations(stmts);
+      const blockScope: ShadowScope = {
+        values: new Set([...scope.values, ...localDecls.values]),
+        types: new Set([...scope.types, ...localDecls.types]),
+      };
+      collectReferencedIdentifiers(stmts, blockScope, "value", refs);
       return;
     }
 
     case "VariableDeclarator": {
-      collectPatternReferences(node.id, shadowed, refs);
-      collectReferencedIdentifiers(node.init, shadowed, refs);
+      collectPatternReferences(node.id, scope, refs);
+      collectReferencedIdentifiers(node.init, scope, "value", refs);
       return;
     }
 
     case "MemberExpression": {
-      collectReferencedIdentifiers(node.object, shadowed, refs);
+      collectReferencedIdentifiers(node.object, scope, "value", refs);
       if (node.computed === true) {
-        collectReferencedIdentifiers(node.property, shadowed, refs);
+        collectReferencedIdentifiers(node.property, scope, "value", refs);
       }
       return;
     }
 
     case "TSQualifiedName": {
-      collectReferencedIdentifiers(node.left, shadowed, refs);
+      collectReferencedIdentifiers(node.left, scope, ns, refs);
       return;
     }
 
     case "Property": {
       if (node.computed === true) {
-        collectReferencedIdentifiers(node.key, shadowed, refs);
+        collectReferencedIdentifiers(node.key, scope, "value", refs);
       }
-      collectReferencedIdentifiers(node.value, shadowed, refs);
+      collectReferencedIdentifiers(node.value, scope, "value", refs);
       return;
     }
 
@@ -414,105 +526,124 @@ function collectReferencedIdentifiers(
     case "PropertyDefinition":
     case "AccessorProperty":
     case "TSAbstractMethodDefinition":
-    case "TSAbstractPropertyDefinition":
-    case "TSPropertySignature": {
-      collectReferencedIdentifiers(node.decorators, shadowed, refs);
+    case "TSAbstractPropertyDefinition": {
+      collectReferencedIdentifiers(node.decorators, scope, "value", refs);
       if (node.computed === true) {
-        collectReferencedIdentifiers(node.key, shadowed, refs);
+        collectReferencedIdentifiers(node.key, scope, "value", refs);
       }
-      collectReferencedIdentifiers(node.typeAnnotation, shadowed, refs);
-      collectReferencedIdentifiers(node.value, shadowed, refs);
+      collectReferencedIdentifiers(node.typeAnnotation, scope, "type", refs);
+      collectReferencedIdentifiers(node.value, scope, "value", refs);
+      return;
+    }
+
+    case "TSPropertySignature": {
+      if (node.computed === true) {
+        collectReferencedIdentifiers(node.key, scope, "value", refs);
+      }
+      collectReferencedIdentifiers(node.typeAnnotation, scope, "type", refs);
       return;
     }
 
     case "TSMethodSignature": {
       if (node.computed === true) {
-        collectReferencedIdentifiers(node.key, shadowed, refs);
+        collectReferencedIdentifiers(node.key, scope, "value", refs);
       }
-      collectFunctionLikeReferences(node, shadowed, refs);
+      collectFunctionLikeReferences(node, scope, refs);
       return;
     }
 
     case "TSIndexSignature": {
       const params = Array.isArray(node.parameters) ? node.parameters : [];
       for (const param of params) {
-        collectPatternReferences(param, shadowed, refs);
+        collectPatternReferences(param, scope, refs);
       }
-      collectReferencedIdentifiers(node.typeAnnotation, shadowed, refs);
+      collectReferencedIdentifiers(node.typeAnnotation, scope, "type", refs);
       return;
     }
 
     case "TSMappedType": {
-      collectReferencedIdentifiers(node.constraint, shadowed, refs);
-      const nextShadowed = new Set(shadowed);
+      collectReferencedIdentifiers(node.constraint, scope, "type", refs);
+      const mappedNames: string[] = [];
       const keyName = getIdentifierName(node.key);
       if (keyName !== null) {
-        nextShadowed.add(keyName);
+        mappedNames.push(keyName);
       }
       if (isAstNode(node.typeParameter)) {
-        collectReferencedIdentifiers(node.typeParameter.constraint, shadowed, refs);
+        collectReferencedIdentifiers(node.typeParameter.constraint, scope, "type", refs);
         const tpName = getIdentifierName(node.typeParameter.name);
         if (tpName !== null) {
-          nextShadowed.add(tpName);
+          mappedNames.push(tpName);
         }
       }
-      collectReferencedIdentifiers(node.nameType, nextShadowed, refs);
-      collectReferencedIdentifiers(node.typeAnnotation, nextShadowed, refs);
+      const nextScope = withShadowedTypes(scope, mappedNames);
+      collectReferencedIdentifiers(node.nameType, nextScope, "type", refs);
+      collectReferencedIdentifiers(node.typeAnnotation, nextScope, "type", refs);
       return;
     }
 
     case "TSConditionalType": {
-      collectReferencedIdentifiers(node.checkType, shadowed, refs);
+      collectReferencedIdentifiers(node.checkType, scope, "type", refs);
       const inferNames = new Set<string>();
       collectInferTypeParamNames(node.extendsType, inferNames);
-      collectReferencedIdentifiers(node.extendsType, shadowed, refs);
-      const trueShadowed = new Set(shadowed);
-      for (const name of inferNames) {
-        trueShadowed.add(name);
-      }
-      collectReferencedIdentifiers(node.trueType, trueShadowed, refs);
-      collectReferencedIdentifiers(node.falseType, shadowed, refs);
+      collectReferencedIdentifiers(node.extendsType, scope, "type", refs);
+      const trueScope = withShadowedTypes(scope, inferNames);
+      collectReferencedIdentifiers(node.trueType, trueScope, "type", refs);
+      collectReferencedIdentifiers(node.falseType, scope, "type", refs);
       return;
     }
 
     case "TSInferType": {
       if (isAstNode(node.typeParameter)) {
-        collectReferencedIdentifiers(node.typeParameter.constraint, shadowed, refs);
+        collectReferencedIdentifiers(node.typeParameter.constraint, scope, "type", refs);
       }
       return;
     }
 
     case "TSNamedTupleMember": {
-      collectReferencedIdentifiers(node.elementType, shadowed, refs);
+      collectReferencedIdentifiers(node.elementType, scope, "type", refs);
       return;
     }
 
     case "TSTypePredicate": {
-      collectReferencedIdentifiers(node.typeAnnotation, shadowed, refs);
+      collectReferencedIdentifiers(node.typeAnnotation, scope, "type", refs);
       return;
     }
 
     case "JSXOpeningElement": {
-      collectJsxNameReference(node.name, shadowed, refs);
-      collectReferencedIdentifiers(node.typeArguments, shadowed, refs);
-      collectReferencedIdentifiers(node.attributes, shadowed, refs);
+      collectJsxNameReference(node.name, scope, refs);
+      collectReferencedIdentifiers(node.typeArguments, scope, "type", refs);
+      collectReferencedIdentifiers(node.attributes, scope, "value", refs);
       return;
     }
 
     case "JSXAttribute": {
-      collectReferencedIdentifiers(node.value, shadowed, refs);
+      collectReferencedIdentifiers(node.value, scope, "value", refs);
       return;
     }
 
     case "ExportNamedDeclaration": {
       if (node.declaration !== null && node.declaration !== undefined) {
-        collectReferencedIdentifiers(node.declaration, shadowed, refs);
+        collectReferencedIdentifiers(node.declaration, scope, "value", refs);
       } else if (node.source === null && Array.isArray(node.specifiers)) {
+        const isTypeOnlyExport = node.exportKind === "type";
         for (const spec of node.specifiers) {
-          if (isAstNode(spec)) {
-            const localName = getIdentifierName(spec.local);
-            if (localName !== null && !shadowed.has(localName)) {
-              refs.add(localName);
+          if (!isAstNode(spec)) {
+            continue;
+          }
+          const localName = getIdentifierName(spec.local);
+          if (localName === null) {
+            continue;
+          }
+          if (isTypeOnlyExport || spec.exportKind === "type") {
+            if (!scope.types.has(localName)) {
+              refs.types.add(localName);
+            }
+          } else {
+            if (!scope.values.has(localName)) {
+              refs.values.add(localName);
+            }
+            if (!scope.types.has(localName)) {
+              refs.types.add(localName);
             }
           }
         }
@@ -521,12 +652,16 @@ function collectReferencedIdentifiers(
     }
 
     case "ExportDefaultDeclaration": {
-      collectReferencedIdentifiers(node.declaration, shadowed, refs);
+      collectReferencedIdentifiers(node.declaration, scope, "value", refs);
       return;
     }
 
     case "TSExportAssignment": {
-      collectReferencedIdentifiers(node.expression, shadowed, refs);
+      collectReferencedIdentifiers(node.expression, scope, "value", refs);
+      const directName = getIdentifierName(node.expression);
+      if (directName !== null && !scope.types.has(directName)) {
+        refs.types.add(directName);
+      }
       return;
     }
 
@@ -535,7 +670,8 @@ function collectReferencedIdentifiers(
         isAstNode(node.moduleReference) &&
         node.moduleReference.type !== "TSExternalModuleReference"
       ) {
-        collectReferencedIdentifiers(node.moduleReference, shadowed, refs);
+        collectReferencedIdentifiers(node.moduleReference, scope, "value", refs);
+        collectReferencedIdentifiers(node.moduleReference, scope, "type", refs);
       }
       return;
     }
@@ -543,7 +679,7 @@ function collectReferencedIdentifiers(
     default: {
       for (const value of Object.values(node)) {
         if (typeof value === "object" && value !== null) {
-          collectReferencedIdentifiers(value, shadowed, refs);
+          collectReferencedIdentifiers(value, scope, ns, refs);
         }
       }
     }
@@ -555,8 +691,10 @@ interface DependencyUnit {
   readonly stmtIndex: number;
   readonly declaratorIndex: number | null;
   readonly isExportRoot: boolean;
-  readonly bindings: readonly string[];
-  readonly references: readonly string[];
+  readonly valueBindings: readonly string[];
+  readonly typeBindings: readonly string[];
+  readonly valueReferences: readonly string[];
+  readonly typeReferences: readonly string[];
 }
 
 function isAmbientAugmentation(stmt: AstNode): boolean {
@@ -616,9 +754,26 @@ function findAttachedLeadingComment(
   return null;
 }
 
+function isImportSpecifierUsed(
+  spec: AstNode,
+  isTypeOnlyImport: boolean,
+  usedValues: ReadonlySet<string>,
+  usedTypes: ReadonlySet<string>,
+): boolean {
+  const localName = getIdentifierName(spec.local);
+  if (localName === null) {
+    return false;
+  }
+  if (isTypeOnlyImport || spec.importKind === "type") {
+    return usedTypes.has(localName);
+  }
+  return usedValues.has(localName) || usedTypes.has(localName);
+}
+
 function buildTrimmedImport(
   stmt: AstNode,
-  usedNames: ReadonlySet<string>,
+  usedValues: ReadonlySet<string>,
+  usedTypes: ReadonlySet<string>,
   source: string,
 ): string | null {
   const specifiers = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
@@ -626,6 +781,7 @@ function buildTrimmedImport(
     return null;
   }
 
+  const isTypeOnlyImport = stmt.importKind === "type";
   let defaultPart: string | null = null;
   let namespacePart: string | null = null;
   const namedParts: string[] = [];
@@ -635,8 +791,7 @@ function buildTrimmedImport(
     if (!isAstNode(spec)) {
       continue;
     }
-    const localName = getIdentifierName(spec.local);
-    if (localName === null || !usedNames.has(localName)) {
+    if (!isImportSpecifierUsed(spec, isTypeOnlyImport, usedValues, usedTypes)) {
       continue;
     }
     const span = getSpan(spec);
@@ -675,7 +830,7 @@ function buildTrimmedImport(
     return null;
   }
 
-  const importKindPrefix = stmt.importKind === "type" ? "import type " : "import ";
+  const importKindPrefix = isTypeOnlyImport ? "import type " : "import ";
   const phasePrefix =
     typeof stmt.phase === "string" && stmt.phase.length > 0 ? `${stmt.phase} ` : "";
   const tail = source.slice(sourceSpan.start, stmtSpan.end);
@@ -695,19 +850,28 @@ export function collectExportsOnlyEdits(
   expandSpanToFullLineIfAlone: (source: string, start: number, end: number) => SkeletonTextEdit,
 ): ExportsOnlyResult {
   const units: DependencyUnit[] = [];
-  const unitsByBinding = new Map<string, DependencyUnit[]>();
-  const emptyShadowed = new Set<string>();
+  const unitsByValueBinding = new Map<string, DependencyUnit[]>();
+  const unitsByTypeBinding = new Map<string, DependencyUnit[]>();
 
-  const registerUnit = (unit: DependencyUnit): void => {
-    units.push(unit);
-    for (const name of unit.bindings) {
-      const list = unitsByBinding.get(name);
+  const registerInMap = (
+    map: Map<string, DependencyUnit[]>,
+    names: readonly string[],
+    unit: DependencyUnit,
+  ): void => {
+    for (const name of names) {
+      const list = map.get(name);
       if (list !== undefined) {
         list.push(unit);
       } else {
-        unitsByBinding.set(name, [unit]);
+        map.set(name, [unit]);
       }
     }
+  };
+
+  const registerUnit = (unit: DependencyUnit): void => {
+    units.push(unit);
+    registerInMap(unitsByValueBinding, unit.valueBindings, unit);
+    registerInMap(unitsByTypeBinding, unit.typeBindings, unit);
   };
 
   for (let stmtIndex = 0; stmtIndex < programBody.length; stmtIndex += 1) {
@@ -724,21 +888,21 @@ export function collectExportsOnlyEdits(
     }
 
     if (isExportRootStatement(stmt)) {
-      const refs = new Set<string>();
-      collectReferencedIdentifiers(stmt, emptyShadowed, refs);
-      const bindings = new Set<string>();
-      if (stmt.type === "ExportNamedDeclaration" && isAstNode(stmt.declaration)) {
-        for (const name of collectDirectBlockDeclaredNames([stmt.declaration])) {
-          bindings.add(name);
-        }
-      }
+      const refs = createRefBuckets();
+      collectReferencedIdentifiers(stmt, EMPTY_SCOPE, "value", refs);
+      const declBindings =
+        stmt.type === "ExportNamedDeclaration" && isAstNode(stmt.declaration)
+          ? collectDirectBlockDeclarations([stmt.declaration])
+          : createBindingBuckets();
       registerUnit({
         id: units.length,
         stmtIndex,
         declaratorIndex: null,
         isExportRoot: true,
-        bindings: [...bindings],
-        references: [...refs],
+        valueBindings: [...declBindings.values],
+        typeBindings: [...declBindings.types],
+        valueReferences: [...refs.values],
+        typeReferences: [...refs.types],
       });
       continue;
     }
@@ -749,17 +913,19 @@ export function collectExportsOnlyEdits(
         if (!isAstNode(decl)) {
           continue;
         }
-        const bindings = new Set<string>();
-        collectPatternBindingNames(decl.id, bindings);
-        const refs = new Set<string>();
-        collectReferencedIdentifiers(decl, emptyShadowed, refs);
+        const valueBindings = new Set<string>();
+        collectPatternBindingNames(decl.id, valueBindings);
+        const refs = createRefBuckets();
+        collectReferencedIdentifiers(decl, EMPTY_SCOPE, "value", refs);
         registerUnit({
           id: units.length,
           stmtIndex,
           declaratorIndex: declIndex,
           isExportRoot: false,
-          bindings: [...bindings],
-          references: [...refs],
+          valueBindings: [...valueBindings],
+          typeBindings: [],
+          valueReferences: [...refs.values],
+          typeReferences: [...refs.types],
         });
       }
       continue;
@@ -768,31 +934,35 @@ export function collectExportsOnlyEdits(
     if (stmt.type === "TSImportEqualsDeclaration") {
       const name = getIdentifierName(stmt.id);
       if (name !== null) {
-        const refs = new Set<string>();
-        collectReferencedIdentifiers(stmt, emptyShadowed, refs);
+        const refs = createRefBuckets();
+        collectReferencedIdentifiers(stmt, EMPTY_SCOPE, "value", refs);
         registerUnit({
           id: units.length,
           stmtIndex,
           declaratorIndex: null,
           isExportRoot: false,
-          bindings: [name],
-          references: [...refs],
+          valueBindings: [name],
+          typeBindings: [name],
+          valueReferences: [...refs.values],
+          typeReferences: [...refs.types],
         });
       }
       continue;
     }
 
-    const declaredNames = collectDirectBlockDeclaredNames([stmt]);
-    if (declaredNames.size > 0) {
-      const refs = new Set<string>();
-      collectReferencedIdentifiers(stmt, emptyShadowed, refs);
+    const declBindings = collectDirectBlockDeclarations([stmt]);
+    if (declBindings.values.size > 0 || declBindings.types.size > 0) {
+      const refs = createRefBuckets();
+      collectReferencedIdentifiers(stmt, EMPTY_SCOPE, "value", refs);
       registerUnit({
         id: units.length,
         stmtIndex,
         declaratorIndex: null,
         isExportRoot: false,
-        bindings: [...declaredNames],
-        references: [...refs],
+        valueBindings: [...declBindings.values],
+        typeBindings: [...declBindings.types],
+        valueReferences: [...refs.values],
+        typeReferences: [...refs.types],
       });
     }
   }
@@ -803,7 +973,8 @@ export function collectExportsOnlyEdits(
   }
 
   const markedUnitIds = new Set<number>();
-  const usedNames = new Set<string>();
+  const usedValues = new Set<string>();
+  const usedTypes = new Set<string>();
   const queue: DependencyUnit[] = [];
 
   for (const root of rootUnits) {
@@ -811,23 +982,30 @@ export function collectExportsOnlyEdits(
     queue.push(root);
   }
 
+  const enqueueTargets = (targets: readonly DependencyUnit[] | undefined): void => {
+    if (targets === undefined) {
+      return;
+    }
+    for (const target of targets) {
+      if (!markedUnitIds.has(target.id)) {
+        markedUnitIds.add(target.id);
+        queue.push(target);
+      }
+    }
+  };
+
   while (queue.length > 0) {
     const current = queue.shift();
     if (current === undefined) {
       break;
     }
-    for (const refName of current.references) {
-      usedNames.add(refName);
-      const targets = unitsByBinding.get(refName);
-      if (targets === undefined) {
-        continue;
-      }
-      for (const target of targets) {
-        if (!markedUnitIds.has(target.id)) {
-          markedUnitIds.add(target.id);
-          queue.push(target);
-        }
-      }
+    for (const refName of current.valueReferences) {
+      usedValues.add(refName);
+      enqueueTargets(unitsByValueBinding.get(refName));
+    }
+    for (const refName of current.typeReferences) {
+      usedTypes.add(refName);
+      enqueueTargets(unitsByTypeBinding.get(refName));
     }
   }
 
@@ -868,20 +1046,18 @@ export function collectExportsOnlyEdits(
 
     if (stmt.type === "ImportDeclaration") {
       const specifiers = Array.isArray(stmt.specifiers) ? stmt.specifiers : [];
-      const keptCount = specifiers.filter((spec) => {
-        if (!isAstNode(spec)) {
-          return false;
-        }
-        const localName = getIdentifierName(spec.local);
-        return localName !== null && usedNames.has(localName);
-      }).length;
+      const isTypeOnlyImport = stmt.importKind === "type";
+      const keptCount = specifiers.filter(
+        (spec) =>
+          isAstNode(spec) && isImportSpecifierUsed(spec, isTypeOnlyImport, usedValues, usedTypes),
+      ).length;
 
       if (keptCount === 0) {
         const leading = findAttachedLeadingComment(span.start, prevStmtEnd, comments, source);
         const removeStart = leading !== null ? leading.start : span.start;
         edits.push(expandSpanToFullLineIfAlone(source, removeStart, span.end));
       } else if (keptCount < specifiers.length) {
-        const replacement = buildTrimmedImport(stmt, usedNames, source);
+        const replacement = buildTrimmedImport(stmt, usedValues, usedTypes, source);
         if (replacement !== null) {
           edits.push({ start: span.start, end: span.end, replacement });
         }

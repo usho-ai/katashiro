@@ -401,6 +401,56 @@ describe("transformSkeleton", () => {
       expect(out).toContain("export interface Opts { foo: number; }");
     });
 
+    it("tracks type and value scopes separately", () => {
+      const paramDoesNotShadowType = runExportsOnly(
+        [`type Result = string;`, `export declare function f(Result: number): Result;`].join("\n"),
+      );
+      expect(paramDoesNotShadowType).toContain("type Result = string;");
+      expect(paramDoesNotShadowType).toContain(
+        "export declare function f(Result: number): Result;",
+      );
+
+      const typeParamDoesNotShadowTypeof = runExportsOnly(
+        [`const T = 1;`, `export type X<T> = typeof T;`].join("\n"),
+      );
+      expect(typeParamDoesNotShadowTypeof).toContain("const T = 1;");
+      expect(typeParamDoesNotShadowTypeof).toContain("export type X<T> = typeof T;");
+
+      const paramStillShadowsTypeof = runExportsOnly(
+        [`const x = secret();`, `export function f(x: number): typeof x { return x; }`].join("\n"),
+      );
+      expect(paramStillShadowsTypeof).not.toContain("secret");
+      expect(paramStillShadowsTypeof).toBe("export function f(x: number): typeof x {}");
+
+      const typeRefDoesNotPullSameNameValue = runExportsOnly(
+        [`const Foo = secret();`, `type Foo = string;`, `export type Bar = Foo;`].join("\n"),
+      );
+      expect(typeRefDoesNotPullSameNameValue).not.toContain("secret");
+      expect(typeRefDoesNotPullSameNameValue).toContain("type Foo = string;");
+      expect(typeRefDoesNotPullSameNameValue).toContain("export type Bar = Foo;");
+    });
+
+    it("keeps lowercase root objects referenced by JSX member expressions", () => {
+      const importedMember = runExportsOnly(
+        [`import icons from "icons";`, `export const view = <icons.Home />;`].join("\n"),
+        { filename: "view.tsx" },
+      );
+      expect(importedMember).toContain(`import icons from "icons";`);
+      expect(importedMember).toContain("export const view = <icons.Home />;");
+
+      const localMember = runExportsOnly(
+        [
+          `const ui = { Card: () => null };`,
+          `const div = "not-a-component";`,
+          `export const view = <ui.Card><div /></ui.Card>;`,
+        ].join("\n"),
+        { filename: "view.tsx" },
+      );
+      expect(localMember).toContain("const ui = { Card: () => {} };");
+      expect(localMember).not.toContain("not-a-component");
+      expect(localMember).toContain("export const view = <ui.Card><div /></ui.Card>;");
+    });
+
     it("returns empty string when file has no exports", () => {
       const out = runExportsOnly(
         [`/** Some JSDoc */`, `const x = 1;`, `function helper() { return x; }`].join("\n"),
