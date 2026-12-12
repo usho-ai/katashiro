@@ -1,7 +1,13 @@
 import { parseSync } from "oxc-parser";
 
+import { buildDeclarationsAndExports, collectRawDeclarations } from "./declaration-index.ts";
 import { collectExportsOnlyEdits } from "./skeleton-exports.ts";
-import type { CommentMode, SkeletonTransformOptions, TransformOptions } from "./types.ts";
+import type {
+  CommentMode,
+  DetailedTransformResult,
+  SkeletonTransformOptions,
+  TransformOptions,
+} from "./types.ts";
 
 interface TextEdit {
   readonly start: number;
@@ -192,10 +198,15 @@ function collectSkeletonBodyEdits(node: unknown, edits: TextEdit[]): void {
   }
 }
 
-export function transformDeclaration(source: string, options: TransformOptions): string {
+export function transformDeclarationDetailed(
+  source: string,
+  options: TransformOptions,
+  relativePath?: string,
+): DetailedTransformResult {
   const normalized = source.replace(/\r\n/g, "\n");
-  const parsed = parseSync("declaration.d.ts", normalized);
-  assertParsedWithoutErrors("declaration.d.ts", parsed.errors);
+  const parseFilename = relativePath ?? "declaration.d.ts";
+  const parsed = parseSync(parseFilename, normalized);
+  assertParsedWithoutErrors(parseFilename, parsed.errors);
 
   const edits: TextEdit[] = [];
   for (const comment of parsed.comments) {
@@ -205,15 +216,38 @@ export function transformDeclaration(source: string, options: TransformOptions):
     }
   }
 
-  const output = applyEdits(normalized, edits);
-  return options.clean ? cleanOutput(output) : output;
+  const applied = applyEdits(normalized, edits);
+  const content = options.clean ? cleanOutput(applied) : applied;
+  if (content.length === 0) {
+    return { content: "", declarations: [], exports: [] };
+  }
+
+  const parsedOutput = parseSync(parseFilename, content);
+  assertParsedWithoutErrors(parseFilename, parsedOutput.errors);
+  const indexed = buildDeclarationsAndExports(
+    parsedOutput.program.body,
+    content,
+    parseFilename,
+    null,
+    null,
+  );
+  return {
+    content,
+    declarations: indexed.declarations,
+    exports: indexed.exports,
+  };
 }
 
-export function transformSkeleton(
+export function transformDeclaration(source: string, options: TransformOptions): string {
+  return transformDeclarationDetailed(source, options).content;
+}
+
+export function transformSkeletonDetailed(
   source: string,
   filename: string,
   options: SkeletonTransformOptions,
-): string {
+  relativePath?: string,
+): DetailedTransformResult {
   const normalized = source.replace(/\r\n/g, "\n");
   const parsed = parseSync(filename, normalized);
   assertParsedWithoutErrors(filename, parsed.errors);
@@ -250,6 +284,9 @@ export function transformSkeleton(
     }
   }
 
+  let keptStmtIndices: ReadonlySet<number> | undefined;
+  let keptDeclaratorsByStmt: ReadonlyMap<number, ReadonlySet<number>> | undefined;
+
   if (options.exportsOnly) {
     const exportsResult = collectExportsOnlyEdits(
       parsed.program.body,
@@ -259,10 +296,18 @@ export function transformSkeleton(
       expandSpanToFullLineIfAlone,
     );
     if (!exportsResult.hasExports) {
-      return "";
+      return { content: "", declarations: [], exports: [] };
     }
     edits.push(...exportsResult.edits);
+    keptStmtIndices = exportsResult.keptStmtIndices;
+    keptDeclaratorsByStmt = exportsResult.keptDeclaratorsByStmt;
   }
+
+  const survivingOrigDecls = collectRawDeclarations(parsed.program.body, normalized, {
+    strippedInternalIndices,
+    keptStmtIndices,
+    keptDeclaratorsByStmt,
+  });
 
   collectSkeletonBodyEdits(parsed.program, edits);
 
@@ -273,6 +318,33 @@ export function transformSkeleton(
     }
   }
 
-  const output = applyEdits(normalized, edits);
-  return options.clean ? cleanOutput(output) : output;
+  const applied = applyEdits(normalized, edits);
+  const content = options.clean ? cleanOutput(applied) : applied;
+  if (content.length === 0) {
+    return { content: "", declarations: [], exports: [] };
+  }
+
+  const parsedOutput = parseSync(filename, content);
+  assertParsedWithoutErrors(filename, parsedOutput.errors);
+  const pathLabel = relativePath ?? filename;
+  const indexed = buildDeclarationsAndExports(
+    parsedOutput.program.body,
+    content,
+    pathLabel,
+    pathLabel,
+    survivingOrigDecls,
+  );
+  return {
+    content,
+    declarations: indexed.declarations,
+    exports: indexed.exports,
+  };
+}
+
+export function transformSkeleton(
+  source: string,
+  filename: string,
+  options: SkeletonTransformOptions,
+): string {
+  return transformSkeletonDetailed(source, filename, options).content;
 }

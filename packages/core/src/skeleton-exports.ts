@@ -833,6 +833,8 @@ function buildTrimmedImport(
 export interface ExportsOnlyResult {
   readonly hasExports: boolean;
   readonly edits: readonly SkeletonTextEdit[];
+  readonly keptStmtIndices: ReadonlySet<number>;
+  readonly keptDeclaratorsByStmt: ReadonlyMap<number, ReadonlySet<number>>;
 }
 
 export function collectExportsOnlyEdits(
@@ -962,7 +964,12 @@ export function collectExportsOnlyEdits(
 
   const rootUnits = units.filter((unit) => unit.isExportRoot);
   if (rootUnits.length === 0) {
-    return { hasExports: false, edits: [] };
+    return {
+      hasExports: false,
+      edits: [],
+      keptStmtIndices: new Set(),
+      keptDeclaratorsByStmt: new Map(),
+    };
   }
 
   const markedUnitIds = new Set<number>();
@@ -1111,5 +1118,5 @@ export function collectExportsOnlyEdits(
     prevStmtEnd = span.end;
   }
 
-  return { hasExports: true, edits };
+  return { hasExports: true, edits, keptStmtIndices, keptDeclaratorsByStmt };
 }
