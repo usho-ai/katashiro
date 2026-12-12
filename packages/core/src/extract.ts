@@ -497,6 +497,29 @@ async function emitPackageDeclarations(
   return { outDir, rootDir, dtsFiles, warnings };
 }
 
+function pushTransformedDeclaration(
+  files: ExtractedFile[],
+  warnings: string[],
+  pkgName: string,
+  relativePath: string,
+  source: string,
+  options: Pick<ExtractOptions, "comments" | "clean">,
+): void {
+  try {
+    const content = transformDeclaration(source, {
+      comments: options.comments,
+      clean: options.clean,
+    });
+    files.push({
+      relativePath,
+      content,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    warnings.push(`${pkgName}: failed to parse ${relativePath}: ${message}`);
+  }
+}
+
 async function extractPackageSkeleton(
   pkg: DiscoveredPackage,
   workspaceRoot: string,
@@ -509,17 +532,24 @@ async function extractPackageSkeleton(
   );
 
   const files: ExtractedFile[] = [];
+  const warnings: string[] = [];
   for (const filePath of sourceFiles) {
+    const relativePath = toPosixPath(path.relative(workspaceRoot, filePath));
     const raw = await readFile(filePath, "utf8");
-    const content = transformSkeleton(raw, filePath, {
-      comments: options.comments,
-      clean: options.clean,
-      stripInternal: options.stripInternal,
-    });
-    files.push({
-      relativePath: toPosixPath(path.relative(workspaceRoot, filePath)),
-      content,
-    });
+    try {
+      const content = transformSkeleton(raw, filePath, {
+        comments: options.comments,
+        clean: options.clean,
+        stripInternal: options.stripInternal,
+      });
+      files.push({
+        relativePath,
+        content,
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(`${pkg.name}: failed to parse ${relativePath}: ${message}`);
+    }
   }
 
   files.sort((a, b) => compareCodeUnits(a.relativePath, b.relativePath));
@@ -529,7 +559,7 @@ async function extractPackageSkeleton(
     packageDir: pkg.dir,
     relativeDir: pkg.relativeDir,
     files,
-    warnings: [],
+    warnings,
   };
 }
 
@@ -651,14 +681,14 @@ async function extractPackage(
           continue;
         }
 
-        const content = transformDeclaration(finalDts, {
-          comments: options.comments,
-          clean: options.clean,
-        });
-        files.push({
-          relativePath: entryResult.relativePath,
-          content,
-        });
+        pushTransformedDeclaration(
+          files,
+          warnings,
+          pkg.name,
+          entryResult.relativePath,
+          finalDts,
+          options,
+        );
       }
 
       files.sort((a, b) => compareCodeUnits(a.relativePath, b.relativePath));
@@ -704,14 +734,7 @@ async function extractPackage(
         }
         const mappedWorkspacePath = toPosixPath(path.relative(realWorkspaceRoot, originalPath));
         const raw = await readFile(dtsPath, "utf8");
-        const content = transformDeclaration(raw, {
-          comments: options.comments,
-          clean: options.clean,
-        });
-        files.push({
-          relativePath: mappedWorkspacePath,
-          content,
-        });
+        pushTransformedDeclaration(files, warnings, pkg.name, mappedWorkspacePath, raw, options);
       }
     } else {
       if (pkg.entryPoints.length === 0) {
@@ -729,14 +752,14 @@ async function extractPackage(
         if (entryResult === null) {
           continue;
         }
-        const content = transformDeclaration(entryResult.bundled, {
-          comments: options.comments,
-          clean: options.clean,
-        });
-        files.push({
-          relativePath: entryResult.relativePath,
-          content,
-        });
+        pushTransformedDeclaration(
+          files,
+          warnings,
+          pkg.name,
+          entryResult.relativePath,
+          entryResult.bundled,
+          options,
+        );
       }
     }
 
@@ -782,7 +805,9 @@ export async function extractSignatures(options: ExtractOptions): Promise<Extrac
 
     const packages: PackageExtractionResult[] = [];
     for (const pkg of discovered) {
-      packages.push(await extractPackageSkeleton(pkg, workspaceRoot, options));
+      const pkgResult = await extractPackageSkeleton(pkg, workspaceRoot, options);
+      packages.push(pkgResult);
+      warnings.push(...pkgResult.warnings);
     }
 
     return {

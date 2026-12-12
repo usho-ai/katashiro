@@ -135,6 +135,38 @@ describe("katashiro CLI", () => {
     expect(textOutput).not.toContain("secretHelper(a)");
   });
 
+  it("writes split text skeleton files with .ts extension", async () => {
+    const root = await makeFixtureRepo();
+    const outDir = path.join(root, "out-skeleton");
+    const result = await runTestCommand(main, [
+      "--cwd",
+      root,
+      "--emit",
+      "skeleton",
+      "--split",
+      "--format",
+      "text",
+      "-o",
+      outDir,
+    ]);
+
+    expect(result.exitCode).toBe(0);
+    const content = await readFile(path.join(outDir, "demo__math.ts"), "utf8");
+    expect(content).toContain("// === packages/math/src/index.ts ===");
+    expect(content).toContain("export function add(a: number, b: number): number {}");
+  });
+
+  it("exits with code 1 when all skeleton files fail to parse", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "sig-cli-bad-skel-"));
+    tempDirs.push(root);
+    await mkdir(path.join(root, "src"), { recursive: true });
+    await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "broken-skel" }));
+    await writeFile(path.join(root, "src", "broken.ts"), `export function broken( { return 1; }\n`);
+
+    const result = await runTestCommand(main, ["--cwd", root, "--emit", "skeleton"]);
+    expect(result.exitCode).toBe(1);
+  });
+
   it("supports --scope used, --used-by, zero-usage exit 0, and JSON usage metadata", async () => {
     const root = await makeFixtureRepo();
     const appDir = path.join(root, "packages", "app");

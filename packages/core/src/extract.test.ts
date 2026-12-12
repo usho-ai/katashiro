@@ -557,7 +557,7 @@ describe("extractSignatures", () => {
     expect(modContent).not.toContain("// line comment");
     expect(modContent).not.toContain("// inner comment");
     expect(modContent).not.toContain("secret");
-    expect(modContent).toContain("export const exprArrow = (n: number): number => n * 2;");
+    expect(modContent).toContain("export const exprArrow = (n: number): number => {};");
     expect(modContent).toContain("run(input: string) {}");
     expect(modContent).toContain("static {}");
     expect(modContent).toContain("constructor(public readonly name: string) {}");
@@ -578,5 +578,36 @@ describe("extractSignatures", () => {
         clean: true,
       }),
     ).rejects.toThrow(/emit "skeleton" is only supported with scope "all"/);
+  });
+
+  it("records a warning and skips unparseable files in skeleton mode", async () => {
+    const root = await makeTempDir("sig-extract-skeleton-parse-err-");
+    await mkdir(path.join(root, "src"), { recursive: true });
+    await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "broken-skel" }));
+    await writeFile(
+      path.join(root, "src", "good.ts"),
+      `export const ok = (n: number): number => n + 1;\n`,
+    );
+    await writeFile(path.join(root, "src", "bad.ts"), `export function broken( { return 1; }\n`);
+
+    const result = await extractSignatures({
+      cwd: root,
+      scope: "all",
+      emit: "skeleton",
+      comments: "jsdoc",
+      stripInternal: false,
+      clean: true,
+    });
+
+    expect(result.packages[0]?.files.map((f) => f.relativePath)).toEqual(["src/good.ts"]);
+    expect(result.packages[0]?.files[0]?.content).toBe(
+      "export const ok = (n: number): number => {};",
+    );
+    expect(result.packages[0]?.warnings).toContainEqual(
+      expect.stringContaining("broken-skel: failed to parse src/bad.ts:"),
+    );
+    expect(result.warnings).toContainEqual(
+      expect.stringContaining("broken-skel: failed to parse src/bad.ts:"),
+    );
   });
 });

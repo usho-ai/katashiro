@@ -1,35 +1,53 @@
-# signatures
+# katashiro
 
 TypeScript declarations and syntax skeletons from any package or monorepo, straight to stdout.
 
-`signatures` extracts `.d.ts` declarations or stripped source skeletons so you can give LLMs type information or review exported APIs without writing build output into the target repo. Test files (`*.test.*`, `*.spec.*`) are excluded automatically.
+`katashiro` (`@katashiro/cli`) extracts `.d.ts` declarations or stripped source skeletons so you can give LLMs type information or review exported APIs without writing build output into the target repo. Test files (`*.test.*`, `*.spec.*`) are excluded automatically.
 
 ## Quick start
 
 ```bash
 # Whole workspace (.d.ts, JSDoc kept)
-vp run cli
+katashiro
 
 # Public exports only (bundled per entry point)
-vp run cli -- --public
+katashiro --public
 
 # Only APIs actually imported by other workspace packages
-vp run cli -- --scope used
+katashiro --scope used
 
 # Filter to what one consumer uses
-vp run cli -- --used-by @org/cli --format json
+katashiro --used-by @katashiro/cli --format json
 
 # Syntax skeleton without running tsc (function bodies stripped, locals kept)
-vp run cli -- --emit skeleton --pkg @org/core
+katashiro --emit skeleton --pkg @katashiro/core
 
 # Target another repo
-vp run cli -- --cwd /path/to/repo --public
+katashiro --cwd /path/to/repo --public
 
-# One Markdown file per package (pass an absolute path under `vp run cli`)
-vp run cli -- --public --split --format md -o "$PWD/out"
+# One Markdown file per package
+katashiro --public --split --format md -o ./out
 ```
 
+When developing inside this repository, you can invoke the local CLI via `vp run cli -- <args>`.
+
 > Note: `vp run cli` runs from `apps/cli`, so relative paths passed to `-o` or positional targets resolve from `apps/cli`. Use absolute paths (e.g. `"$PWD/out"`) or run `node apps/cli/dist/index.js` directly from your repo root.
+
+## LLM context & intuitiveness testing recipes
+
+```bash
+# Inferred public API contract (comments stripped, JSON for tooling/LLMs)
+katashiro --public --comments none --format json
+
+# Per-file syntax skeleton (comments stripped, JSON for tooling/LLMs)
+katashiro --emit skeleton --comments none --format json
+```
+
+## Extraction contract
+
+- `dts` (`--emit dts`, default): declaration output produced by the TypeScript compiler, including inferred types.
+- `skeleton` (`--emit skeleton`): syntax-level skeleton produced by `oxc-parser` where function bodies (including expression-bodied arrows) and `static` blocks are replaced with `{}`. Default parameter values, class field initializers, and constant initializers remain as written; `skeleton` does not guarantee complete implementation hiding or type equivalence.
+- `--public` (`--scope public`): bundled `.d.ts` per package entry point.
 
 ## Options
 
@@ -50,9 +68,9 @@ vp run cli -- --public --split --format md -o "$PWD/out"
 
 ## Packages
 
-- `packages/find-workspace-root` (`@org/find-workspace-root`): upward workspace root discovery for pnpm, yarn, npm, bun, deno, and lerna (`findWorkspaceRoot`, `resolveWorkspacePackageDirs`)
-- `packages/core` (`@org/core`): `discoverPackages`, `collectUsage`, `extractSignatures`, `transformDeclaration`, `transformSkeleton`, `renderSignatures`
-- `apps/cli` (`@org/cli`): the `signatures` CLI
+- `packages/find-workspace-root` (`@katashiro/find-workspace-root`): upward workspace root discovery for pnpm, yarn, npm, bun, deno, and lerna (`findWorkspaceRoot`, `resolveWorkspacePackageDirs`)
+- `packages/core` (`@katashiro/core`): `discoverPackages`, `collectUsage`, `extractSignatures`, `transformDeclaration`, `transformSkeleton`, `renderSignatures`
+- `apps/cli` (`@katashiro/cli`): the `katashiro` CLI
 
 ## Development
 

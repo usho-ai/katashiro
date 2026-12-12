@@ -131,6 +131,16 @@ function getNumericSpan(node: Record<string, unknown>): { start: number; end: nu
   return null;
 }
 
+function assertParsedWithoutErrors(
+  filename: string,
+  errors: readonly { readonly message: string }[],
+): void {
+  const first = errors[0];
+  if (first !== undefined) {
+    throw new Error(`Failed to parse ${filename}: ${first.message}`);
+  }
+}
+
 function collectSkeletonBodyEdits(node: unknown, edits: TextEdit[]): void {
   if (Array.isArray(node)) {
     for (const item of node) {
@@ -159,7 +169,10 @@ function collectSkeletonBodyEdits(node: unknown, edits: TextEdit[]): void {
     nodeType === "ArrowFunctionExpression"
   ) {
     const body = node.body;
-    if (isAstNode(body) && body.type === "BlockStatement") {
+    if (
+      isAstNode(body) &&
+      (body.type === "BlockStatement" || nodeType === "ArrowFunctionExpression")
+    ) {
       const span = getNumericSpan(body);
       if (span !== null) {
         edits.push({ start: span.start, end: span.end, replacement: "{}" });
@@ -181,6 +194,7 @@ function collectSkeletonBodyEdits(node: unknown, edits: TextEdit[]): void {
 export function transformDeclaration(source: string, options: TransformOptions): string {
   const normalized = source.replace(/\r\n/g, "\n");
   const parsed = parseSync("declaration.d.ts", normalized);
+  assertParsedWithoutErrors("declaration.d.ts", parsed.errors);
 
   const edits: TextEdit[] = [];
   for (const comment of parsed.comments) {
@@ -201,6 +215,7 @@ export function transformSkeleton(
 ): string {
   const normalized = source.replace(/\r\n/g, "\n");
   const parsed = parseSync(filename, normalized);
+  assertParsedWithoutErrors(filename, parsed.errors);
   const edits: TextEdit[] = [];
 
   if (options.stripInternal) {
