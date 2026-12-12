@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/usho-ai/katashiro/compare/v0.1.1...v0.2.0) (2026-12-12)
+
+
+### Features
+
+* **core,cli:** support --emit skeleton --scope exports ([#4](https://github.com/usho-ai/katashiro/issues/4)) ([cb1dcb7](https://github.com/usho-ai/katashiro/commit/cb1dcb790ec3dcade0c46a664f689910ffa6b117))
+
 ## [0.1.1](https://github.com/usho-ai/katashiro/compare/v0.1.0...v0.1.1) (2026-12-12)
 
 
